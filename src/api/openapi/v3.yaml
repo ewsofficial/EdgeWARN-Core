@@ -163,7 +163,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Gzip-compressed EWSPv2U1 swept-probability field (T+15 to T+60)",
+            "description": "Gzip-compressed EWSPv2U1 swept-probability field (T+0 to T+60)",
             "content": {
               "application/gzip": {}
             }

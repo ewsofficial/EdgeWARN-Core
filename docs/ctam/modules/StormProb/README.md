@@ -34,9 +34,10 @@ and has a 1 km metric buffer.
 
 Core also publishes one domain-wide swept probability field per scan: for every
 0.01° cell of the configured runtime domain, the fraction of the 20 members
-whose footprint covers that cell at any time in `[T+15, T+60]`, as raw
+whose footprint covers that cell at any time in `[T+0, T+60]`, as raw
 `count/20`. It is built from the same members as the leads, interpolating each
-member's radii and centre by member index in five-minute steps, so no cross-scan
+member's radii and centre by member index in five-minute steps from the current
+shape and position (all members cover the current polygon), so no cross-scan
 compositing or per-lead heatmap is stored. The artifact is
 `<BASE_DIR>/data/stormprob/fields/stormprob_field_<cycle>.bin.gz`: a 64-byte
 `EWSPv2U1` header followed by a gzip `uint8` member-count plane cropped to the
