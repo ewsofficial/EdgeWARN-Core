@@ -21,8 +21,23 @@ python scripts/bench_realtime_pipeline.py --base-dir /path/to/runtime --trials 5
 python scripts/bench_realtime_pipeline.py --base-dir /path/to/runtime -- --disable-tracking
 ```
 
-Core flags after `--` are resolved the same way `run_edgewarn.py` resolves
-them, and so is the CTAM and StormProb startup preflight.
+### CLI options
+
+- `--trials N` (default 2; each trial a fresh forked process on a fresh seed
+  copy).
+- `--base-dir` / `--base_dir` (read-only runtime; default base-dir resolution
+  `EDGEWARN_BASE_DIR` / `filesystem.yaml`).
+- `--config-dir` (default repo `config/`).
+- `--cycle <ISO>` (default newest settled scan with most aligned inputs).
+- `--output` (default `workspaces/benchmarks/bench_realtime_pipeline_<UTC>.csv`;
+  `_trials.csv`, `_logs/trial_<n>.log` alongside).
+- `--work-dir` (scratch parent; must not overlap source tree; default system
+  temporary directory).
+- `--keep-work-dir` (keep seed + trial roots; default delete).
+- `--no-tracemalloc`, `--sample-ms` (default 2.0), `--no-third-party`.
+- `--warm-rap`, `--top` (default 25; CSV holds everything).
+- Core flags after `--`, resolved exactly like `run_edgewarn.py`, including
+  CTAM/StormProb startup preflight.
 
 ## Isolation
 
