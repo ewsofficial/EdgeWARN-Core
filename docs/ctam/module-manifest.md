@@ -66,7 +66,7 @@ exists to remove.
 | `timeout_seconds` | int | `10` | Bounded 1–30 seconds (`limits.py:46`). |
 | `after` | string array | `[]` | Module ids that must run first; `stormprob` is always legal and precedes external modules. Self-dependency rejected here; cycles are detected by discovery. |
 | `requires = []` or `[[requires]]` | array/table list | — required for enabled modules | Declare no host inputs explicitly, or list each input; see below. |
-| `[[writes]]` | table list | — one or more required | Declared output locations; see below. |
+| `[[writes]]` | table list | `[]` | Declared output locations; see below. Optional, but a module must declare at least one `[[writes]]` or `[[public_routes]]` block. Without writes, every stormcell or history patch is `forbidden_path`. |
 | `[[public_routes]]` | table list | `[]` | Optional public JSON routes. Each requires a unique `id` and `description`; at most 16 are allowed. |
 
 ## Public routes
