@@ -178,7 +178,7 @@ def test_format_round_trip_is_deterministic_and_rows_step_south():
     assert payload.startswith(field.MAGIC)
     assert payload == field.encode_field(patches, "2024-05-01T12:00:00Z", domain=domain)
     decoded = field.decode_field(payload)
-    assert decoded["window_start_minutes"] == 15
+    assert decoded["window_start_minutes"] == 0
     assert decoded["window_end_minutes"] == 60
     assert decoded["ensemble_size"] == 20
     assert decoded["analysis_unix_ms"] == 1714564800000
@@ -425,3 +425,23 @@ def test_cell_patch_includes_current_polygon_with_all_members():
     tiny = [[lat, lon], [lat, lon + 0.001], [lat + 0.001, lon]]
     small = field.cell_patch(radii, centres, (lat, lon), domain=domain, polygon_latlon=tiny)
     assert np.bitwise_count(small["mask"][50 - small["row"], 50 - small["col"]]) == 20
+
+
+def test_current_radii_bridge_joins_the_present_to_the_first_lead():
+    """A storm 15 km away at T+15 leaves no gap back to its current shape."""
+    radii = np.full((1, 20, 4, 64), 3.0, np.float32)
+    centres = np.zeros((1, 20, 4, 2), np.float32)
+    centres[0, :, :, 0] = np.asarray([15.0, 30.0, 45.0, 60.0], np.float32)
+    current = np.full(64, 3.0, np.float32)
+    east = np.arange(-10, 75, 1.0, dtype=np.float32)
+    north = np.zeros(1, dtype=np.float32)
+    bare = np.bitwise_count(postprocess.swept_member_mask(radii, centres, east, north))[0]
+    bridged = np.bitwise_count(postprocess.swept_member_mask(
+        radii, centres, east, north, current_radii=current))[0]
+    gap = (east > 3.0) & (east < 12.0)
+    assert np.all(bare[gap] == 0)
+    assert np.all(bridged[(east >= 2.0) & (east <= 63.0)] == postprocess.ENSEMBLE_SIZE)
+    # The T+0 shape is the caller's polygon; the bridge starts one step later.
+    assert bridged[np.searchsorted(east, -2.0)] == 0
+    np.testing.assert_array_equal(bridged[east >= 12.0], bare[east >= 12.0])
+    assert len(list(postprocess._sweep_instants(radii, centres, current))) == 12

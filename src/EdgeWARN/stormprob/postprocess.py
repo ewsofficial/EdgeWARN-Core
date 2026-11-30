@@ -150,7 +150,8 @@ def _axis_window(axis, low, high):
     return slice(start, stop)
 
 
-def swept_member_mask(radii, centres_km, east_axis_km, north_axis_km):
+def swept_member_mask(radii, centres_km, east_axis_km, north_axis_km, *,
+                      current_radii=None):
     """Return per-member swept coverage as a ``uint32`` bitmask patch.
 
     Bit ``m`` is set where ensemble member ``m`` covers the point at any instant
@@ -160,12 +161,24 @@ def swept_member_mask(radii, centres_km, east_axis_km, north_axis_km):
     ``north_axis_km`` are ascending kilometres about the cell's analysis
     centroid, so longitude scaling is the caller's separable projection. Radii
     are floored at the joint model's 0.1 km minimum and are never negative.
+
+    ``current_radii`` is the analysis-time 64-ray profile about that centroid.
+    When given, the sweep also covers ``(T+0, T+15)``: each member moves from the
+    current shape at the origin to its T+15 footprint in the same five-minute
+    steps, so the swept area joins the storm's present position. The T+0 shape
+    itself is not rasterized; the caller owns the exact current polygon.
     """
     radii = np.maximum(np.asarray(radii, dtype=np.float32),
                        np.float32(MIN_SAMPLED_RADIUS_KM))
     centres = np.asarray(centres_km, dtype=np.float32)
     if radii.shape != (1, ENSEMBLE_SIZE, 4, 64) or centres.shape != (1, ENSEMBLE_SIZE, 4, 2):
         raise ValueError("Invalid StormProb radii or centre shape")
+    current = None
+    if current_radii is not None:
+        current = np.asarray(current_radii, dtype=np.float32).reshape(-1)
+        if current.shape != (64,) or not np.all(np.isfinite(current)):
+            raise ValueError("Invalid StormProb current radii")
+        current = np.maximum(current, np.float32(MIN_SAMPLED_RADIUS_KM))
     east = np.array(east_axis_km, dtype=np.float32, copy=True).reshape(-1)
     north = np.array(north_axis_km, dtype=np.float32, copy=True).reshape(-1)
     for name, axis in (("east", east), ("north", north)):
@@ -176,16 +189,25 @@ def swept_member_mask(radii, centres_km, east_axis_km, north_axis_km):
     mask = np.zeros((north.size, east.size), dtype=np.uint32)
     bits = np.arange(ENSEMBLE_SIZE, dtype=np.uint32)[:, None, None]
     workspace = _RasterWorkspace.for_patch(north.size, east.size)
-    for member_radii, member_centres in _sweep_instants(radii, centres):
+    for member_radii, member_centres in _sweep_instants(radii, centres, current):
         _rasterize_instant(mask, member_radii, member_centres, east, north, bits,
                            workspace)
     return mask
 
 
-def _sweep_instants(radii, centres):
-    """Yield the ten ``[20,64]`` radii / ``[20,2]`` centre blocks of the window."""
+def _sweep_instants(radii, centres, current=None):
+    """Yield the ``[20,64]`` radii / ``[20,2]`` centre blocks of the window.
+
+    Ten blocks cover ``[T+15, T+60]``; a ``[64]`` ``current`` profile adds the
+    two interior ``(T+0, T+15)`` blocks first.
+    """
     radii = radii[0]
     centres = centres[0]
+    if current is not None:
+        for fraction in SWEEP_FRACTIONS[:-1]:
+            remaining = np.float32(1) - fraction
+            yield (current * remaining + radii[:, 0] * fraction,
+                   centres[:, 0] * fraction)
     yield radii[:, 0], centres[:, 0]
     for lead in range(len(LEADS_MINUTES) - 1):
         for fraction in SWEEP_FRACTIONS:
