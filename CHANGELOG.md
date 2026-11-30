@@ -12,7 +12,9 @@
 ### Added: StormProb swept probability field
 - Core publishes one domain-wide swept probability field per scan: the fraction
   of the 20 ensemble members whose footprint covers each 0.01° cell of the
-  configured runtime domain at any time in T+15 to T+60, as raw `count/20`.
+  configured runtime domain at any time in T+0 to T+60, as raw `count/20`.
+  Each member sweeps from the current shape to its T+15 footprint, so the
+  field joins the current polygon to the forecast.
   Each artifact is `<BASE_DIR>/data/stormprob/fields/stormprob_field_<cycle>.bin.gz`
   with an `EWSPv2U1` header and a gzip member-count plane on the MRMS grid
   (cell centres, row 0 northernmost, so pixels overlay MRMS one-to-one), published alongside
@@ -20,7 +22,7 @@
   `field_index.json` and expire with `detection.stormcell_cleanup_max_age_minutes`.
   Postprocessing advances to `stormprob-postprocess/v4`.
 - API v3 `GET /api/v3/stormprob-fields` and `/stormprob-fields/{timestamp}`
-  serve the StormProb swept T+15→T+60 probability field (`EWSPv2U1` gzip,
+  serve the StormProb swept T+0→T+60 probability field (`EWSPv2U1` gzip,
   `ETag`/`304`/`HEAD`, immutable caching), gated on the `edgewarn` service.
 
 ## [3.1.0] 2026-11-17

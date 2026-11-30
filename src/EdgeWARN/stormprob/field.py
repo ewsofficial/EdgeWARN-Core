@@ -2,7 +2,9 @@
 
 Each analysis cycle publishes one raster plane: for every cell of the configured
 runtime domain at 0.01 degrees, the number of the 20 ensemble members whose swept
-footprint covers that cell at any time in ``[T+15, T+60]``. Counts are raw member
+footprint covers that cell at any time in ``[T+0, T+60]``: the current polygon,
+each member moving from the current shape to its T+15 footprint, and the swept
+T+15..T+60 leads. Counts are raw member
 counts and probability is ``count / ensemble_size``; no calibration is applied.
 Nothing is composited across scans.
 
@@ -31,7 +33,8 @@ import numpy as np
 from . import postprocess
 
 MAGIC = b"EWSPv2U1"
-WINDOW_START_MINUTES = postprocess.SWEEP_START_MINUTES
+# The current polygon and the T+0..T+15 bridge make the field cover T+0 onward.
+WINDOW_START_MINUTES = 0
 WINDOW_END_MINUTES = postprocess.SWEEP_END_MINUTES
 ENSEMBLE_SIZE = postprocess.ENSEMBLE_SIZE
 RESOLUTION_DEG = 0.01
@@ -104,7 +107,7 @@ def load_domain(config_dir: str | None = None) -> Domain:
 
 
 def cell_patch(radii_km, centres_km, centroid_latlon, *, domain: Domain | None = None,
-               polygon_latlon=None) -> dict:
+               polygon_latlon=None, current_radii=None) -> dict:
     """Rasterize one cell's swept members straight onto its domain box.
 
     The local offset is separable: the east axis depends only on the column,
@@ -115,6 +118,9 @@ def cell_patch(radii_km, centres_km, centroid_latlon, *, domain: Domain | None =
     ``uint32`` patch whose bounds are domain indices. ``polygon_latlon`` is the
     cell's current ``[lat, lon]`` detection ring: the storm is already there, so
     every grid cell it covers counts all members regardless of the sweep.
+    ``current_radii`` is the matching 64-ray profile about the centroid; it
+    extends each member's sweep back to the present so the field joins the
+    current polygon to the T+15 footprints.
     """
     domain = load_domain() if domain is None else domain
     radii = np.maximum(np.asarray(radii_km, dtype=np.float32),
@@ -129,6 +135,10 @@ def cell_patch(radii_km, centres_km, centroid_latlon, *, domain: Domain | None =
     if not math.isfinite(scale) or abs(scale) < 1e-6:
         raise ValueError("invalid longitude scale for StormProb field")
     reach_km = float(np.max(np.abs(centres)) + np.max(radii)) + CELL_REACH_MARGIN_KM
+    if current_radii is not None:
+        current_reach = float(np.max(np.asarray(current_radii, dtype=np.float32)))
+        if math.isfinite(current_reach):
+            reach_km = max(reach_km, current_reach + CELL_REACH_MARGIN_KM)
     polygon_km = None
     if polygon_latlon is not None:
         points = np.asarray(polygon_latlon, dtype=np.float64)
@@ -158,7 +168,8 @@ def cell_patch(radii_km, centres_km, centroid_latlon, *, domain: Domain | None =
     north = (domain.row_latitude(south_first_rows) - lat_c) * KM_PER_DEGREE
     east = (domain.col_longitude(np.arange(col_start, col_stop, dtype=np.float64))
             - lon_c) * scale
-    mask = postprocess.swept_member_mask(radii, centres, east, north)
+    mask = postprocess.swept_member_mask(radii, centres, east, north,
+                                         current_radii=current_radii)
     if polygon_km is not None:
         mask |= _polygon_member_mask(polygon_km, east, north)
     return {"row": row_start, "col": col_start,

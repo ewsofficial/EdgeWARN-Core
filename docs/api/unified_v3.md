@@ -38,7 +38,7 @@ u64, window start/end minutes u16, ensemble size u16, reserved u16, cell count
 u32, flags u32, domain bounds 4×f32, crop origin 2×f32, crop shape 2×u32)
 followed by `uint8[rows][cols]` ensemble member counts, rows ascending
 latitude. Probability is `value / ensemble_size`, the fraction of members
-covering the point at any time in T+15 to T+60. A `0×0` crop means no cells.
+covering the point at any time in T+0 to T+60. A `0×0` crop means no cells.
 
 ## Configuration and health
 
