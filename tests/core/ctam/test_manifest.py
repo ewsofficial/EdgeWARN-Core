@@ -776,11 +776,18 @@ def writes_block(resource: str, pointer: str) -> str:
     return NO_WRITES + f'\n[[writes]]\nresource = "{resource}"\njson_pointer = "{pointer}"\n'
 
 
-def test_manifest_with_no_writes_is_rejected(tmp_path):
-    """A module that declares no output has nothing to contribute."""
+def test_manifest_with_no_output_is_rejected(tmp_path):
+    """A module with neither writes nor public routes has nothing to contribute."""
     with pytest.raises(ManifestError) as excinfo:
         parse_manifest(write_module(tmp_path, "cellstats", NO_WRITES))
-    assert "no [[writes]] blocks" in str(excinfo.value)
+    assert "no [[writes]] or [[public_routes]] blocks" in str(excinfo.value)
+
+
+def test_route_only_manifest_needs_no_writes(tmp_path):
+    body = NO_WRITES + '\n[[public_routes]]\nid = "field"\ndescription = "Forecast field"\n'
+    manifest = parse_manifest(write_module(tmp_path, "cellstats", body))
+    assert manifest.writes == ()
+    assert manifest.public_routes[0].route_id == "field"
 
 
 def test_unknown_write_resource_is_rejected(tmp_path):

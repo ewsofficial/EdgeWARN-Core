@@ -308,6 +308,12 @@ def parse_manifest(manifest_path: Path) -> ModuleManifest:
     requires = _require_requires(raw)
     writes = _require_writes(raw, module_id, name)
     public_routes = _require_public_routes(raw)
+    if not writes and not public_routes:
+        # [[writes]] is optional: a module may publish only public routes.
+        raise ManifestError(
+            "no [[writes]] or [[public_routes]] blocks; a module that declares no "
+            "output has nothing to contribute, so its manifest is incomplete"
+        )
 
     return ModuleManifest(
         module_id=module_id,
@@ -703,11 +709,6 @@ def _require_writes(raw: dict, module_id: str, name: str) -> tuple[ModuleWrite, 
     blocks = raw.get("writes", [])
     if not isinstance(blocks, list):
         raise ManifestError("'writes' must be a list of [[writes]] blocks")
-    if not blocks:
-        raise ManifestError(
-            "no [[writes]] blocks; a module that declares no output has nothing to "
-            "contribute, so its manifest is incomplete"
-        )
     parsed: list[ModuleWrite] = []
     seen: set[tuple[str, str]] = set()
     for index, block in enumerate(blocks):
