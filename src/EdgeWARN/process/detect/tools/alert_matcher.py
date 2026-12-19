@@ -19,8 +19,11 @@ from shapely.prepared import prep
 from shapely.strtree import STRtree
 import numpy as np
 import json
+from datetime import datetime, timezone
 
+from common.ingest.nws.config import tornado_upgrade_event, tornado_upgrade_rules
 from EdgeWARN.process.detect.config import section
+from util import fastjson
 from util.io import IOManager
 
 io_manager = IOManager("[AlertMatcher]")
@@ -55,6 +58,19 @@ def convective_flood_events() -> frozenset:
     return frozenset(section("alert_matching")["events"])
 
 
+def snapshot_names_for_events(events) -> frozenset:
+    """Snapshot ``name`` values an alert of one of ``events`` can carry.
+
+    The registry names each snapshot entry after its event, except that the
+    tornado upgrade event takes its upgrade name (Tornado Emergency, PDS
+    Tornado Warning) when the description carries the upgrade phrase.
+    """
+    names = set(events)
+    if tornado_upgrade_event() in names:
+        names.update(name for _phrase, name in tornado_upgrade_rules())
+    return frozenset(names)
+
+
 def load_active_alerts(registry_dir: Path, target_timestamp: Optional[str] = None) -> List[Dict[str, Any]]:
     features, _ = _load_active_alerts_with_cache(registry_dir, target_timestamp)
     return features
@@ -63,6 +79,7 @@ def load_active_alerts(registry_dir: Path, target_timestamp: Optional[str] = Non
 def _load_active_alerts_with_cache(
     registry_dir: Path,
     target_timestamp: Optional[str] = None,
+    snapshot_names: Optional[frozenset] = None,
 ) -> tuple[List[Dict[str, Any]], Optional[tuple]]:
     """
     Load active alerts from the AlertRegistry directory.
@@ -73,7 +90,11 @@ def _load_active_alerts_with_cache(
         registry_dir: Path to the official alerts directory containing ids/ and timestamps/
         target_timestamp: Optional ISO datetime string to find alerts active at that time.
                           If None, uses the latest snapshot.
-        
+        snapshot_names: Optional set of snapshot entry names to load. A
+                        snapshot entry whose string ``name`` is not in it is
+                        skipped before its feature file is read; entries
+                        without a string name are always loaded.
+
     Returns:
         List of alert feature dictionaries
     """
@@ -92,7 +113,6 @@ def _load_active_alerts_with_cache(
         
         if target_timestamp:
             # Parse target_timestamp
-            from datetime import datetime
             try:
                 target_dt = datetime.fromisoformat(target_timestamp.replace('Z', '+00:00'))
                 target_str = target_dt.strftime("%Y%m%d-%H%M%S")
@@ -108,19 +128,30 @@ def _load_active_alerts_with_cache(
                 # alert snapshot for a target preceding retained history.
                 return [], None
                 
+        reference = (datetime.fromisoformat(target_timestamp.replace('Z', '+00:00'))
+                     if target_timestamp else datetime.now(timezone.utc))
+        if reference.tzinfo is None:
+            reference = reference.replace(tzinfo=timezone.utc)
+        snapshot_time = datetime.strptime(selected_file.stem, "%Y%m%d-%H%M%S").replace(tzinfo=timezone.utc)
+        if (reference - snapshot_time).total_seconds() > section("alert_matching")["snapshot_max_age_seconds"]:
+            return [], None
         cache_key = _build_alert_snapshot_cache_key(selected_file, ids_dir)
+        if snapshot_names is not None:
+            cache_key = cache_key + (frozenset(snapshot_names),)
         cached_features = _ALERT_SNAPSHOT_CACHE.get(cache_key)
         if cached_features is not None:
-            return [dict(feature) for feature in cached_features], cache_key
+            return _unexpired_features(cached_features, reference), cache_key
 
-        with open(selected_file, 'r', encoding='utf-8') as f:
-            ts_data = json.load(f)
+        ts_data = fastjson.loads(selected_file.read_bytes())
 
         active_ids = ts_data.get("alerts", [])
         features = []
 
         for alert_id in active_ids:
             if isinstance(alert_id, dict):
+                name = alert_id.get("name")
+                if snapshot_names is not None and isinstance(name, str) and name not in snapshot_names:
+                    continue
                 alert_id = alert_id.get("id") or alert_id.get("urn_oid")
 
             if not isinstance(alert_id, str):
@@ -130,10 +161,9 @@ def _load_active_alerts_with_cache(
             feature_path = ids_dir / safe_id
             if feature_path.exists():
                 try:
-                    with open(feature_path, 'r', encoding='utf-8') as f:
-                        alert_data = json.load(f)
-                        if "feature" in alert_data:
-                            features.append(alert_data["feature"])
+                    alert_data = fastjson.loads(feature_path.read_bytes())
+                    if "feature" in alert_data:
+                        features.append(alert_data["feature"])
                 except Exception:
                     continue
 
@@ -143,11 +173,28 @@ def _load_active_alerts_with_cache(
             features,
             section("alert_matching")["snapshot_cache_max_entries"],
         )
-        return [dict(feature) for feature in features], cache_key
+        return _unexpired_features(features, reference), cache_key
         
     except Exception as e:
         io_manager.write_warning(f"Failed to load alerts from registry directory: {e}")
         return [], None
+
+
+def _unexpired_features(features, reference):
+    result = []
+    for feature in features:
+        expiry = (feature.get("properties") or {}).get("expires")
+        if expiry:
+            try:
+                moment = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=timezone.utc)
+                if moment <= reference:
+                    continue
+            except (ValueError, TypeError, AttributeError):
+                continue
+        result.append(dict(feature))
+    return result
 
 
 def _build_alert_snapshot_cache_key(selected_file: Path, ids_dir: Path) -> tuple:
@@ -162,7 +209,8 @@ def _build_alert_snapshot_cache_key(selected_file: Path, ids_dir: Path) -> tuple
 
 def _build_alert_geometry_cache_key(snapshot_cache_key: Optional[tuple], filtered_alerts: List[Dict[str, Any]]) -> tuple:
     if snapshot_cache_key is not None:
-        return ("snapshot", snapshot_cache_key)
+        return ("snapshot", snapshot_cache_key, tuple(str(feature.get("id") or
+                (feature.get("properties") or {}).get("id")) for feature in filtered_alerts))
 
     ids = []
     for alert in filtered_alerts:
@@ -576,7 +624,11 @@ def match_alerts_to_cells(
         return []
     
     # Load and filter alerts
-    all_alerts, snapshot_cache_key = _load_active_alerts_with_cache(registry_dir, target_timestamp)
+    all_alerts, snapshot_cache_key = _load_active_alerts_with_cache(
+        registry_dir,
+        target_timestamp,
+        snapshot_names=snapshot_names_for_events(convective_flood_events()),
+    )
     filtered_alerts = filter_convective_flood_alerts(all_alerts)
     
     if not filtered_alerts:

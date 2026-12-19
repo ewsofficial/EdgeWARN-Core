@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import sqlite3
 import struct
 from contextlib import contextmanager
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import util.file as fs
+from util import fastjson
 
 from .features import HISTORY_STEPS, N_CURRENT, feature_order_checksum
 from .geometry import N_RAYS
@@ -27,6 +29,8 @@ from .records import SCHEMA_VERSION, build_observation_record
 DB_VERSION = 1
 LEADS = (15, 30, 45, 60)
 PENDING_MODEL_VERSION = "stormprob-pending/v1"
+# Row limit model_inputs uses to read a cell's complete committed track.
+FULL_HISTORY_LIMIT = 1_000_000
 
 _PROJECTION_INDEX_SQL = """
     CREATE INDEX IF NOT EXISTS observations_cycle_cell
@@ -42,12 +46,94 @@ def database_path(base_dir: Path | str | None = None) -> Path:
     return Path(base_dir if base_dir is not None else fs.BASE_DIR) / "data" / "stormprob" / "stormprob.sqlite3"
 
 
+def stormprob_fields_dir(base_dir: Path | str | None = None) -> Path:
+    """Directory holding published swept-probability field artifacts."""
+    return Path(base_dir if base_dir is not None else fs.BASE_DIR) / "data" / "stormprob" / "fields"
+
+
+def field_path(cycle_id: Any, base_dir: Path | str | None = None) -> Path:
+    """Published field path for one cycle, keyed by canonical ``YYYYMMDD-HHMMSS``.
+
+    The key matches the stormcell snapshot name and ``stormcell_index.json`` so
+    one index entry resolves both artifacts.
+    """
+    from .field import cycle_key
+
+    return stormprob_fields_dir(base_dir) / f"stormprob_field_{cycle_key(cycle_id)}.bin.gz"
+
+
 def _json(value: Any) -> str:
     return json.dumps(value, allow_nan=False, separators=(",", ":"), sort_keys=True, default=str)
 
 
+_JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+# Every JSON string or number value of an "id" key. Inside a JSON string a
+# quote is always escaped, so '"id"' followed by ':' only occurs as a key.
+_PROJECTION_ID_VALUE = re.compile(r'"id"[ \t\n\r]*:[ \t\n\r]*("(?:[^"\\]|\\.)*"|[-+0-9.eE]+)')
+_UNUSUAL_ID_CHARS = frozenset("\"'\\[]{}")
+_UNUSUAL_ID_SPELLINGS = frozenset({
+    "true", "false", "none", "null", "nan", "-nan", "inf", "-inf", "+inf",
+    "infinity", "-infinity", "+infinity",
+})
+
+
+def _projection_needles(cell_ids) -> frozenset[str] | None:
+    """JSON spellings an ``"id"`` value takes when its ``str()`` is a listed id.
+
+    A projection cell's id is a JSON string (``json.dumps(id)``) or, when the
+    id is a plain JSON number, the bare literal. Returns ``None`` when an id
+    could be spelled some other way (non-ASCII, quotes, brackets, whitespace,
+    or a true/null/NaN/infinity spelling), so the caller parses everything.
+    """
+    needles = set()
+    for cell_id in cell_ids:
+        if (not cell_id.isascii() or not cell_id.isprintable()
+                or any(char.isspace() or char in _UNUSUAL_ID_CHARS for char in cell_id)
+                or cell_id.lower() in _UNUSUAL_ID_SPELLINGS):
+            return None
+        needles.add(json.dumps(cell_id))
+        if _JSON_NUMBER.fullmatch(cell_id):
+            needles.add(cell_id)
+    return frozenset(needles)
+
+
+def _may_hold_ids(text: Any, needles: frozenset[str] | None) -> bool:
+    """False only when JSON ``text`` has no ``"id"`` value spelled as a needle."""
+    if needles is None or not isinstance(text, str):
+        return True
+    return not needles.isdisjoint(_PROJECTION_ID_VALUE.findall(text))
+
+
+_PASS_THROUGH = frozenset({str, int, bool, type(None)})
+
+
 def clean_projection(value: Any) -> Any:
-    """Keep legacy projections JSON-safe without changing model input vectors."""
+    """Keep legacy projections JSON-safe without changing model input vectors.
+
+    Exact built-in types are handled inline, without a call per leaf; any
+    other type (subclasses, numpy scalars, ...) takes ``_clean_general``,
+    which is the original ``isinstance`` walk.
+    """
+    kind = type(value)
+    if kind is dict:
+        return {(key if type(key) is str else str(key)):
+                (item if type(item) in _PASS_THROUGH
+                 else (item if math.isfinite(item) else None) if type(item) is float
+                 else clean_projection(item))
+                for key, item in value.items()}
+    if kind is list or kind is tuple:
+        return [item if type(item) in _PASS_THROUGH
+                else (item if math.isfinite(item) else None) if type(item) is float
+                else clean_projection(item)
+                for item in value]
+    if kind is float:
+        return value if math.isfinite(value) else None
+    if kind in _PASS_THROUGH:
+        return value
+    return _clean_general(value)
+
+
+def _clean_general(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): clean_projection(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -286,6 +372,9 @@ class StormProbRepository:
             if inactive_ids:
                 # Scrub every saved cycle projection, including older replayed
                 # snapshots whose observation row was later upserted elsewhere.
+                # Text with no "id" value spelled like a pruned id cannot
+                # hold a pruned cell, so it is not parsed.
+                needles = _projection_needles(inactive_ids)
                 last_cycle_id = None
                 while True:
                     if last_cycle_id is None:
@@ -299,8 +388,11 @@ class StormProbRepository:
                         break
                     last_cycle_id = rows[-1]["cycle_id"]
                     for row in rows:
+                        text = row["projection_json"]
+                        if not _may_hold_ids(text, needles):
+                            continue
                         try:
-                            projection = json.loads(row["projection_json"])
+                            projection = fastjson.loads(text)
                         except (TypeError, ValueError):
                             continue
                         if not isinstance(projection, list):
@@ -339,11 +431,8 @@ class StormProbRepository:
                 projections_removed,
                 cycle_cursor.rowcount,
             )
-        if any(result):
-            # VACUUM must run outside the writer transaction; it rebuilds the
-            # file so deleted rows release disk space instead of leaving
-            # free pages for reuse only.
-            self.vacuum()
+        # Deleted pages are reused by later cycles. VACUUM is an explicit
+        # maintenance operation, not latency-sensitive per-scan work.
         return result
 
     def vacuum(self) -> None:
@@ -363,7 +452,8 @@ class StormProbRepository:
                      projection_cells: list[dict] | None = None,
                      projection_path: Path | str | None = None,
                      forecast_policy: str = "invalidate",
-                     forecasts: list[dict] | None = None) -> int:
+                     forecasts: list[dict] | None = None,
+                     write_pending_forecasts: bool = True) -> int:
         """Atomically upsert one cycle and all its current input/status rows."""
         if forecast_policy not in ("invalidate", "preserve"):
             raise ValueError("forecast_policy must be invalidate or preserve")
@@ -392,7 +482,8 @@ class StormProbRepository:
                     db.execute("""DELETE FROM forecasts WHERE cell_id=? AND analysis_time=?
                         AND model_version<>?""", (str(cell["id"]), _time(record["analysis_time"]),
                                                  PENDING_MODEL_VERSION))
-                self._upsert_observation(db, cell, record, str(cycle_id))
+                self._upsert_observation(db, cell, record, str(cycle_id),
+                                         write_pending_forecasts=write_pending_forecasts)
                 count += 1
             if forecasts:
                 forecasts = _normalize_forecasts(forecasts)
@@ -464,7 +555,8 @@ class StormProbRepository:
              threshold, _json(forecast.get("metadata", {}))))
 
     @staticmethod
-    def _upsert_observation(db: sqlite3.Connection, cell: dict, record: dict, cycle_id: str) -> None:
+    def _upsert_observation(db: sqlite3.Connection, cell: dict, record: dict, cycle_id: str,
+                            *, write_pending_forecasts: bool = True) -> None:
         cell_id = str(cell["id"])
         moment = _time(record["analysis_time"])
         schema = record["schema_version"]
@@ -504,7 +596,7 @@ class StormProbRepository:
             (*key, radii, log_area, area))
         # The actual models arrive in Phase 3/4. Record explicit status for all
         # four leads, so no committed input cycle appears to contain predictions.
-        for lead in LEADS:
+        for lead in (LEADS if write_pending_forecasts else ()):
             db.execute("""INSERT INTO forecasts
                 (cell_id,analysis_time,lead_minutes,model_version,cycle_id,status,reason,metadata_json)
                 VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(cell_id,analysis_time,lead_minutes,model_version)
@@ -540,50 +632,68 @@ class StormProbRepository:
         if any(row["order_checksum"] != feature_order_checksum() for row in rows):
             raise RuntimeError("StormProb feature order checksum mismatch")
         return [{"cell_id": row["cell_id"], "analysis_time": row["analysis_time"],
-                 "centroid": json.loads(row["centroid_json"]),
-                 "polygon": json.loads(row["polygon_json"]),
-                 "lineage": json.loads(row["lineage_json"]),
+                 "centroid": fastjson.loads(row["centroid_json"]),
+                 "polygon": fastjson.loads(row["polygon_json"]),
+                 "lineage": fastjson.loads(row["lineage_json"]),
                  "geometry_status": row["geometry_status"],
                  "inference_ready": bool(row["inference_ready"]),
                  "feature_schema_version": row["feature_schema_version"],
                  "order_checksum": row["order_checksum"],
                  "features": _unpack(row["values_f32"], N_CURRENT),
-                 "raw_values": json.loads(row["raw_values_json"]),
-                 "units": json.loads(row["units_json"]),
-                 "quality": json.loads(row["quality_json"]),
-                 "source_times": json.loads(row["source_times_json"]),
+                 "raw_values": fastjson.loads(row["raw_values_json"]),
+                 "units": fastjson.loads(row["units_json"]),
+                 "quality": fastjson.loads(row["quality_json"]),
+                 "source_times": fastjson.loads(row["source_times_json"]),
                  "radial_profile": _unpack(row["radii_f32"], N_RAYS),
                  "radial_log_area": row["log_area"]} for row in rows]
 
-    def model_inputs(self, cell_id: Any, *, through: Any | None = None) -> dict:
-        """Build 30-step tensors only from committed database feature rows."""
-        from .features import HISTORY_STEPS, N_TRAJECTORY
-        from .tracks import build_trajectory_sequence
+    def model_inputs(self, cell_id: Any, *, through: Any | None = None,
+                     history_rows: list[dict] | None = None) -> dict:
+        """Build 30-step tensors only from committed database feature rows.
 
+        ``history_rows`` lets a per-cycle caller pass the exact result of
+        ``feature_history(cell_id, limit=FULL_HISTORY_LIMIT, through=through)``
+        it already holds instead of querying it again.
+        """
+        from .features import HISTORY_STEPS, N_TRAJECTORY
+        from .tracks import trajectory_vector_for_index
+
+        if history_rows is None:
+            history_rows = self.feature_history(cell_id, limit=FULL_HISTORY_LIMIT,
+                                                through=through)
         # Derive trajectory/age from the complete committed track, then retain
         # the last 30 rows. Truncating first would reset storm age at row 31.
-        history = list(reversed(self.feature_history(cell_id, limit=1_000_000,
-                                                      through=through)))
+        history = list(reversed(history_rows))
+        # Predicted continuity rows remain in the database for tracking, but
+        # are not measured observations and have no model geometry/centroid.
+        history = [row for row in history
+                   if row.get("lineage", {}).get("tracking_mode") != "predicted"]
         if not history:
             raise ValueError(f"no committed features for cell {cell_id}")
         centroids = [row["centroid"] for row in history]
         times = [datetime.fromisoformat(row["analysis_time"]).timestamp() for row in history]
-        trajectory, _ = build_trajectory_sequence(centroids, times, HISTORY_STEPS)
+        # Each trajectory row is computed from the full track prefix, so only
+        # the retained rows need one. The skipped prefix still gets the
+        # monotonic-time check trajectory_vector_for_index would apply to it.
+        start = max(0, len(history) - HISTORY_STEPS)
+        for index in range(1, start + 1):
+            if times[index] - times[index - 1] <= 0.0:
+                raise ValueError("Track timestamps must increase monotonically.")
+        trajectory = [trajectory_vector_for_index(centroids[: index + 1], times[: index + 1],
+                                                  HISTORY_STEPS)
+                      for index in range(start, len(history))]
         vectors = []
-        for index, row in enumerate(history):
-            vector = list(row["features"])
+        for index in range(start, len(history)):
+            vector = list(history[index]["features"])
             vector[-2] = times[index] - times[0]
             vector[-1] = float(min(index + 1, HISTORY_STEPS))
             vectors.append(vector)
-        history = history[-HISTORY_STEPS:]
-        vectors = vectors[-HISTORY_STEPS:]
-        trajectory = trajectory[-HISTORY_STEPS:]
+        history = history[start:]
         pad = HISTORY_STEPS - len(history)
         valid_radial = [row["radial_log_area"] is not None and row["geometry_status"] == "ok"
                         for row in history]
         return {
             "current": vectors[-1],
-            "history_sequence": [[0.0] * N_CURRENT for _ in range(pad)] + vectors,
             "history_mask": [False] * pad + [True] * len(history),
             "trajectory_sequence": [[0.0] * N_TRAJECTORY for _ in range(pad)] + trajectory,
             "trajectory_mask": [False] * pad + [True] * len(history),
@@ -613,7 +723,7 @@ class StormProbRepository:
                 JOIN cycles c ON c.cycle_id=o.cycle_id
                 WHERE o.cell_id=? AND c.state IN ('inputs-committed','legacy-imported') {clause}
                 ORDER BY o.analysis_time DESC LIMIT ?""", params).fetchall()
-        return [json.loads(row[0]) for row in reversed(rows)]
+        return [fastjson.loads(row[0]) for row in reversed(rows)]
 
     def legacy_histories(self, cell_ids: list[Any]) -> dict[str, list[dict]]:
         """Read full compatibility histories for touched cells in one snapshot."""
@@ -633,7 +743,7 @@ class StormProbRepository:
                 for row in rows:
                     history = histories[row["cell_id"]]
                     if len(history) < 1000000:  # Match legacy_history's default limit.
-                        history.append(json.loads(row["legacy_projection_json"]))
+                        history.append(fastjson.loads(row["legacy_projection_json"]))
         for history in histories.values():
             history.reverse()
         return histories
@@ -647,10 +757,10 @@ class StormProbRepository:
             if row is None:
                 return []
             if row["projection_json"] is not None:
-                return json.loads(row["projection_json"])
+                return fastjson.loads(row["projection_json"])
             rows = db.execute("""SELECT legacy_projection_json FROM cell_observations
                 WHERE cycle_id=? ORDER BY cell_id""", (row[0],)).fetchall()
-        return [json.loads(item[0]) for item in rows]
+        return [fastjson.loads(item[0]) for item in rows]
 
     def cycle_projection_hash(self, cycle_id: str) -> str | None:
         with self.reader() as db:
@@ -813,5 +923,5 @@ class StormProbRepository:
                     "sha256": digest, "skipped": False}
 
 
-__all__ = ["StormProbRepository", "database_path", "LEADS", "PENDING_MODEL_VERSION",
-           "clean_projection", "clean_public_projection"]
+__all__ = ["StormProbRepository", "database_path", "stormprob_fields_dir", "field_path",
+           "LEADS", "PENDING_MODEL_VERSION", "clean_projection", "clean_public_projection"]

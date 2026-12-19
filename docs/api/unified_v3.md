@@ -1,99 +1,224 @@
-# Unified EdgeWARN API v3
+# Unified API v3
 
-The public service is started with `npm run api` and serves both EdgeWARN and
-EWMRS products from one configured base directory. Its default port is `5000`.
+EdgeWARN exposes a read-only HTTP service over artifacts published on the
+filesystem by Core and NEXRAD. Start with `npm run api` (port 5000;
+`npm run debug:api` uses port 3001; `PORT` overrides). **The authoritative
+contract is `/api/v3/openapi.json`**, served from `src/api/openapi/v3.yaml`.
+Everything in this document is a summary of that contract plus the observed
+middleware behavior; where they disagree, OpenAPI and `src/api` win.
 
-`GET /api/v3/openapi.json` is the authoritative machine-readable contract.
-Most v3 JSON collections use `{ "data": [], "meta": { "nextCursor" } }`;
-single JSON resources use `{ "data": {}, "meta": {} }`. Native WPC GeoJSON
-detail and the raw OpenAPI document are exceptions. Per-request correlation
-is available through the `X-Request-Id` response header rather than the body,
-so cacheable JSON responses keep a stable body and support conditional `GET`
-(`ETag`/`If-None-Match` → `304`).
-Standard v3 application errors use `application/problem+json`; rate-limit,
-and timeout responses may use ordinary JSON envelopes.
+## Base, versioning, discovery
 
-## Runtime configuration
+- All API v3 resources live under `/api/v3`. `/api/v3` itself returns a
+  capability document:
+  `{data: {version, links: {openapi, cells, modules}}, meta: {}}`, where
+  `version` is `api.server.v3_api_version` (e.g. `3.2.0`). It is not
+  service-gated.
+- `GET /api/v3/openapi.json` returns the raw OpenAPI document as JSON,
+  unmodified, with no `Cache-Control`. It is not service-gated.
+- `GET /` returns `{service, version, links}`; `GET /robots.txt` disallows all
+  crawlers. In production, `version` is `api.server.production_version_label`.
+- There is no API v1/v2. Unknown or retired paths return 404 (see
+  [Removed resources](#removed-resources)). All routes are `GET`; `HEAD` is
+  implicit. `OPTIONS` is handled by CORS preflight only.
+- **Everything else is read-only.** No request body is read. Only published
+  files beneath the resolved base directory are served; runtime layout and
+  base-directory precedence are described in
+  [Core runtime](../core/README.md) and [deployment](deployment.md).
 
-- Canonical base directory: `--base-dir <path>` or `EDGEWARN_BASE_DIR`
-- Compatibility aliases: `--base_dir <path>` and `BASE_DIR`. Precedence is CLI,
-  then `EDGEWARN_BASE_DIR`, then `BASE_DIR`, then `filesystem.yaml`.
-- `PORT` sets the service port; `npm run debug:api` uses debug port `3001`
-- `ALLOWED_ORIGINS` is a comma-separated browser-origin allowlist. The default
-  is `*`, and requests without an `Origin` header proceed without CORS headers.
-  Credentials are not enabled for this read-only API.
-- `TRUST_PROXY_IPS` configures trusted reverse proxies. Production rejects the
-  ambiguous `TRUST_PROXY=true` form. Only set this when a stripping reverse
-  proxy removes client-supplied `X-Forwarded-For`/`X-Forwarded-Proto` headers
-  before forwarding; on a directly exposed host, enabling trust lets clients
-  spoof forwarded headers and bypass per-client rate limits.
+## Resources
 
-## Primary resources
+| Path | Operation | Notes |
+| --- | --- | --- |
+| `/api/v3` | `getApiDiscovery` | Capability document; not gated |
+| `/api/v3/openapi.json` | `getOpenApi` | Raw OpenAPI JSON; not gated |
+| `/api/v3/cells` | `listCells` | Collection of cell IDs from `data/cells/cell_index.json` |
+| `/api/v3/cells/{cellId}` | `getCell` | One cell-history array; `cellId` is a positive integer string |
+| `/api/v3/storm-snapshots` | `listStormSnapshots` | Collection of snapshot timestamps, newest first |
+| `/api/v3/storm-snapshots/{timestamp}` | `getStormSnapshot` | One storm-cell snapshot; `YYYYMMDD-HHMMSS` UTC |
+| `/api/v3/stormprob-fields` | `listStormProbFields` | Collection of swept-field timestamps, newest first |
+| `/api/v3/stormprob-fields/{timestamp}` | `getStormProbField` | Binary `EWSPv2U1` artifact (below) |
+| `/api/v3/alert-snapshots` | `listAlertSnapshots` | Collection of alert timestamps, newest first; `source` required |
+| `/api/v3/alert-snapshots/{timestamp}` | `getAlertSnapshot` | Alert snapshot; `source` required; missing file → empty `alerts` |
+| `/api/v3/alerts/{alertId}` | `getAlert` | One alert; `source` required; `alertId` `[A-Za-z0-9_.:-]{1,200}` |
+| `/api/v3/modules` | `listModules` | Collection of published CTAM modules |
+| `/api/v3/modules/{moduleId}` | `getModule` | One CTAM module |
+| `/api/v3/modules/{moduleId}/{routeId}` | `getModuleRoute` | Committed CTAM route artifact |
+| `/api/v3/radar-sites` | `listRadarSites` | Collection of NEXRAD sites; service-gated on `nexrad` |
+| `/api/v3/radar-sites/{siteId}/availability` | `getRadarAvailability` | Per-elevation scan/product listing; service-gated on `nexrad` |
+| `/api/v3/radar-sites/{siteId}/scans/{timestamp}/elevations/{elevation}/products/{productId}` | `getRadarField` | Binary NEXRAD `.bin.gz`; service-gated on `nexrad` |
+| `/health/live` | `getLiveness` | `200 {status:"ok", requestId}` always |
+| `/health/ready` | `getReadiness` | `200` ready / `503` not-ready with per-service detail |
 
-- Analysis: `/api/v3/cells`, `/storm-snapshots`, `/alert-snapshots`,
-  `/alerts/{alertId}`, `/observations/metar`. `/alerts` is addressable by ID
-  only; there is no `/alerts` collection. `/alert-snapshots` and `/alerts/{id}`
-  additionally accept the `source` query parameter (`official` or `edgewarn`).
-- Renders: `/api/v3/render-products`, and
-  `/api/v3/render-products/{productId}/snapshots/{timestamp}/chunks`
-  lists sparse float16 value chunks; `/chunks/{x}/{y}` returns the binary payload.
-  Render products use the `binary_chunks` representation. V3 does not expose
-  `/image` or `/tiles` resources.
-- Radar: `/api/v3/radar-sites`
-- RAP: `/api/v3/models/rap/layers`
-- WPC: `/api/v3/analyses/wpc/surface`
-- CTAM modules: `/api/v3/modules`, `/api/v3/modules/{moduleId}`, and
-  `/api/v3/modules/{moduleId}/{routeId}`
-- Infrastructure: `/health/live`, `/health/ready`
+### Path parameters
 
-Canonical render IDs equal the render layer name / file prefix, such as `MRMS_MergedReflectivityQC`, `MRMS_QPE`,
-and `GOES_ABI_C13_BrightnessTemp`. The product catalog maps IDs to runtime
-folders; legacy prefixes are not separate lookup aliases. The id charset (`[A-Za-z0-9_.-]+`) is frozen so 3.1.0
-dynamic ingest/render products only add catalog entries.
+- `cellId`: `/^[1-9][0-9]*$/`.
+- `timestamp`: `/^\d{8}-\d{6}$/`, parsed as UTC, round-trip validated; the
+  snapshot key format is `YYYYMMDD-HHMMSS`.
+- Alert `source` query: **required**, `official` or `edgewarn`; no default.
+- `source=official` reads `data/Alerts/official/...` (NWS alerts acquired by
+  the ingest NWS loop; official acquisition itself is outside this API);
+  `source=edgewarn` reads `data/Alerts/EdgeWARN/...` (Core/CTAM-generated
+  alerts). There is no alerts collection (`/alerts` alone is 404).
+- CTAM `moduleId`/`routeId`: `/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/`, no `.` or
+  `..`, no pre-encoded characters, no controls.
+- Radar `siteId`: `/^[A-Z0-9]{4}$/` (lowercase input is uppercased);
+  `elevation`: `/^\d{1,3}(\.\d{1,2})?$/`; `productId` ∈ `api.validation.radar_products`
+  (`DBZH`, `VRADH`, `WRADH`, `PHIDP`, `CCORH`, `RHOHV`, `ZDR` by default).
+  Radar artifact filenames are `<SITE>_<PRODUCT>_<ELEVATION>_<TIMESTAMP>.bin.gz`
+  under `gui/NEXRAD/<SITE>/<ELEVATION>/`; binary bytes are served unchanged.
+- `GET /api/v3/alerts/{alertId}` filenames sanitize `:` to `_`.
 
-## EWMRS binary chunks
+## Envelopes
 
-MRMS and GOES ABI renders publish one-channel float16 value chunks. They are
-gzip-compressed `chunk_{x}_{y}.f16.gz` files under
-`<BASE_DIR>/gui/<product>/<timestamp>/chunks/`. `NaN` is the no-data value;
-gzip uses deterministic metadata and the API sends `Content-Encoding: gzip`.
-The API publishes source values, not visualization styles. Clients choose and
-version their own color scales for scalar values; there is no public colormap
-catalog. GOES RGB composites are likewise derived client-side from the raw ABI
-channel chunks. Chunks retain top-to-bottom row order and a bottom-left
-chunk-grid origin.
+- **Collections** (`/cells`, `/storm-snapshots`, `/stormprob-fields`,
+  `/alert-snapshots`, `/modules`, `/radar-sites`):
+  `{data: [...], meta: {nextCursor}}`. No other `meta` fields.
+- **Resources**: `{data: {...}, meta: {}}`.
+  - `/storm-snapshots/{timestamp}` `data` is
+    `{timestamp, validTime, cells}` where `validTime` is UTC ISO-8601 `Z`.
+    `cells` is the complete snapshot file (`{source, product, version, modified, latest_timestamp, features}`); storm-cell records are `cells.features`.
+  - `/alert-snapshots/{timestamp}` `data` is `{timestamp, validTime, alerts}`;
+    missing snapshot file → `alerts: []`.
+  - `/alerts/{alertId}` `data` is the stored `feature` object when present,
+    else the stored registry entry.
+  - `/modules/{moduleId}/{routeId}` is **not** a plain resource envelope:
+    `meta` is `{moduleId, moduleVersion, routeId, cycleId, publishedAt}`.
+  - `/radar-sites/{siteId}/availability` `data` maps elevation →
+    `[{timestamp, validTime, products[]}]`, scans newest first, `products`
+    sorted, `{}` when none.
+- **Binary**: `/stormprob-fields/{timestamp}` and radar `.bin.gz` return raw
+  bytes (`application/gzip`); no JSON wrapper.
+- The raw OpenAPI document and radar bytes are the only exceptions to JSON
+  enveloping. See `docs/api/data_keys.md` for backing-file shapes and
+  `docs/api/unified_v3.md`-aligned schemas in OpenAPI.
 
-Fetch the `/chunks` listing first. It provides the grid, format descriptor,
-and the authoritative sparse coordinate list—missing coordinates are fully
-transparent chunks, not a request to synthesize pixels. The payload endpoint
-sets `X-EWMRS-Format-Version`, `X-Data-Type`, `X-Value-Kind`, `X-Channel-Count`,
-`X-No-Data`, `X-Chunk-Width`, `X-Chunk-Height`, `X-Grid-Origin`, and
-`X-Pixel-Row-Order`. Verify that the decoded byte length equals
-`width * height * channels * 2` before creating a `Uint16Array` or
-`Float16Array`; responses are immutable and support ETag conditional GET and
-HEAD.
+### StormProb swept fields (`EWSPv2U1`)
 
-```js
-const listing = await (await fetch(chunkListUrl)).json();
-const response = await fetch(chunkUrl);
-const bytes = new Uint16Array(await response.arrayBuffer());
-if (bytes.byteLength !== 700 * 700 * 2) throw new Error('invalid float16 scalar chunk');
-// Interpret as float16 (or upload as half-float); grid y=0 is the bottom row.
-```
+`/stormprob-fields` lists published timestamps (`YYYYMMDD-HHMMSS`, newest
+first, from `data/stormprob/fields/field_index.json`; empty `data` when the
+index is absent); invalid timestamps → 400, unpublished → 404. Both routes
+require the `edgewarn` service. `/stormprob-fields/{timestamp}` streams
+`data/stormprob/fields/stormprob_field_<timestamp>.bin.gz` as `application/gzip`
+with `ETag`, `304`, `HEAD`, and immutable caching. One artifact per cycle,
+written after the cycle's JSON snapshots commit; retained by scan age.
 
-One float16 component is two bytes, so a `700 x 700` single-channel chunk is
-`980000` bytes and `bytes.length` is `490000`. Compare `byteLength`, not
-element count, against `width * height * channels * 2`.
+Layout: **gzip (level 6, `mtime=0`)** of a 64-byte little-endian header then
+`uint8[rows][cols]`. Header: magic `EWSPv2U1`; `analysis_unix_ms` u64; window
+start/end minutes u16 (15/60); ensemble size u16 (20); reserved u16; cell
+count u32; flags u32; domain bounds 4×f32 (`first_lat`, `first_lon`, `dlat`,
+`dlon`); crop origin 2×f32 (north-west pixel centre); crop shape 2×u32
+(rows, cols; `0×0` means no cells). The grid matches MRMS 0.01° centres on
+`[20,55]×[230,300]`, row 0 northernmost, rows step south, columns east;
+`first_lat`/`first_lon`/crop origin are pixel **centres**. Values are integer
+0–20 ensemble member counts; **probability = value / ensemble_size**, the
+fraction of members covering the point at any time in T+0 to T+60. No
+calibration; no float plane.
 
-These float16 value chunks are distinct from RAP `data.u16` scalar arrays and NEXRAD
-`.bin.gz` products, which have their own metadata and decoders.
+## Pagination
 
-## Migration
+Only the six collections accept `cursor` and `limit`. `limit` is
+`1..api.pagination.max_limit` (default 1000) clamped, default
+`api.pagination.default_limit` (default 100); `query.limit_pattern`
+(default `^(?:[1-9][0-9]{0,2}|1000)$`) is enforced as a string. **Cursor is an
+opaque identity** (`id`, else the item string), not an offset: items after the
+cursor id are returned. `nextCursor` is the last id of the current page when
+more items exist, else `null`. An unknown or pruned cursor → **400**
+`INVALID_PATH` ("Cursor no longer exists; restart pagination"); restart
+without a cursor. Repeated/non-string keys → 400. `api.query.allowed_params`
+(default `['cursor','limit']`, plus `source` on alert routes) controls allowed
+keys; values ≤ `api.query.max_value_length` (256); no other parameters are
+accepted. Pagination rejects a pruned cursor with 400; restart the collection.
 
-All legacy endpoints have been removed: `/api/v2`, `/renders/*`, `/nexrad`,
-`/nexrad/*`, `/rap/*`, `/wpc/*`, `/colormaps`, `/health`, and `/healthz`.
-The former `/api/v1`, `/features`, `/data`, and PNG retirement handlers are
-also removed. These paths now return `404 Not Found`, without redirects or
-deprecation headers. Clients must use the v3 resources documented above.
-The operational `/health/live` and `/health/ready` endpoints, root discovery,
-and `/robots.txt` remain available.
+## Errors
+
+RFC 9457 `application/problem+json`, `type: "about:blank"`, with `status`,
+`title`, `detail`, `instance`, `requestId`, and `code` where applicable:
+
+- 400 `INVALID_PATH` — invalid identifier, timestamp, source, cursor, query,
+  or unknown query parameter. Title `Bad Request`.
+- 404 `NOT_FOUND` — missing artifact or unknown route/module. Two shapes:
+  unknown routes get `title: "Not Found"`, `detail: "The requested resource
+  does not exist."`; missing artifacts go through the error handler with
+  `title: "Bad Request"`, `code: "NOT_FOUND"`. Both `no-store`. Unknown
+  collections return `data: []`, not 404 (`/cells`, snapshots, alert
+  snapshots, `/modules`, `/radar-sites`); unknown alert snapshots return
+  `alerts: []`; unknown `/alerts/{id}` and `/modules/...` are 404.
+- 405 — known path, unsupported method; `Allow: GET, HEAD`.
+- 429 — rate limit exceeded (not problem+json).
+- 503 `SERVICE_NOT_ENABLED` — required service not active/degraded (below).
+- 503 `INVALID_ARTIFACT`, `IN_PROGRESS`, `MODULE_ROUTE_UNAVAILABLE` —
+  malformed/oversized/being-published artifacts or unavailable module route;
+  `detail` is generic for 5xx. `MODULE_ROUTE_UNAVAILABLE` when a registry
+  route has `available: false`.
+- 503 `{error: "Request timed out"}` after `api.server.request_timeout_ms`
+  (default 30000; `REQUEST_TIMEOUT_MS`); not problem+json.
+- 403 `CORS_ORIGIN_DENIED` — disallowed browser origin.
+
+**Request IDs**: `X-Request-Id` echoed back; a valid incoming
+`X-Request-Id` (`[A-Za-z0-9_-]{8,128}`) is reused, else a UUID is generated.
+**Caching**: collections `Cache-Control: public, max-age=<collection>`
+(default 5), resources `public, max-age=<resource>` (default 60)
+(`api.cache_control_max_age`); binary `public, max-age=31536000, immutable`
+with weak `ETag`; JSON also carries an `ETag`, and conditional
+`If-None-Match` → `304`. Errors `no-store`. `If-Modified-Since` has no effect.
+**CORS**: `ALLOWED_ORIGINS` or `api.security.allowed_origins`
+(default `*`); no credentials; `Vary: Origin`. **Rate limits**:
+`api.rate_limits.per_second` (30/1s) and `api.rate_limits.per_minute`
+(1800/1min) (`RATE_LIMIT_MAX_SEC`/`RATE_LIMIT_MAX_MIN`; `0` disables); `429`. **Security**:
+helmet, compression, trusted proxies (`TRUST_PROXY_IPS`, never blanket trust; plain addresses or
+IPv4 CIDR; an IPv6 trust subnet must not mask to `::`, e.g. rejected
+`::ffff:10.0.0.0/8`, write `::ffff:10.0.0.0/104` or plain IPv4); production
+rejects blanket `TRUST_PROXY=true`. Security headers,
+timeouts, and artifact size caps are in `config/api.yaml` (`api.security`,
+`api.artifacts`, `api.validation`). Path containment, no-symlink reads, and
+bounded JSON/binary sizes are enforced; in-progress artifacts → 503.
+
+## Configuration and health
+
+Base-directory precedence: `--base-dir`, `EDGEWARN_BASE_DIR`, legacy
+`--base_dir`/`BASE_DIR`, then `filesystem.yaml`. `PORT`, `ALLOWED_ORIGINS`,
+`TRUST_PROXY_IPS` for deployment; `EDGEWARN_CONFIG_DIR`/`--config-dir` selects
+the catalog root; configuration is validated before listener startup and all
+settings require restart. See [deployment](deployment.md) and
+[configuration](../core/configuration.md).
+
+`GET /health/live` → `200 {status:"ok", requestId}`. `GET /health/ready` →
+`200 {status:"ready", ...}` or `503 {status:"not-ready", ...}`; body
+`{status, requestId, services}` where each service has `state`, `phase`,
+`lastSeen`, `degradedChildren`. Readiness requires `data/` and `gui/` under
+the runtime root **and** every service in `api.server.enabled_services`
+(default `[ingest, edgewarn, nexrad]`) to be `active` or `degraded`.
+Readiness reports only `ingest`, `edgewarn`, `nexrad`. States: `active`,
+`stale`, `stalled`, `disabled`, `degraded`, `unsupported-schema`. Tunables:
+`api.server.service_stale_after_seconds` (30) and
+`api.server.service_progress_stale_after_seconds` (600). Set
+`api.server.enabled_services` to the deployed topology. See
+[service registry](../core/service_registry.md).
+
+## Service gating
+
+Analysis and module routes require `edgewarn`; radar routes require `nexrad`;
+ingest is diagnostic and never gates. Gate passes when service state is
+`active` or `degraded`; otherwise **503 `SERVICE_NOT_ENABLED`**
+`{service, state, lastSeen}`. **Published analysis artifacts remain
+accessible during producer outages**: `/cells`, `/storm-snapshots`,
+`/alert-snapshots`, `/alerts` are served even when `edgewarn` is not active.
+`/modules`, `/stormprob-fields`, and `/radar-sites` retain their gates. A
+producer outage does not make already-published artifacts unreadable, but
+readiness still reports not-ready.
+
+## Removed resources
+
+The API never restores retired routes from artifacts on disk. All return
+RFC 9457 404, no redirects. `CHANGELOG.md` documents operator migration.
+
+- Raster render-products, RAP display arrays, WPC surface analysis, and
+  **METAR observations** have no producer or reader.
+- All legacy v1/v2 paths, `/features`, `/data`, `/renders/*`, `/rap/*`,
+  `/wpc/*`, `/nexrad/*`, `/colormaps`, `/health`, `/healthz`.
+- Retired render/RAP/WPC/METAR product routes; unknown CTAM module routes are
+  404; unavailable committed routes are 503 `MODULE_ROUTE_UNAVAILABLE`.
+
+See [API endpoints](api_endpoints.md), [implementation](api_implementation.md),
+[data keys](data_keys.md), and [deployment](deployment.md).

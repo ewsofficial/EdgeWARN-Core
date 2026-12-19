@@ -1,95 +1,119 @@
-# Realtime service-name registry and heartbeat contract
+# Service registry and heartbeat contract
 
-This document records the Phase 0 contracts from
-`plans/realtime-runner-decomposition-plan.md`: the canonical service names, the
-heartbeat schema each service publishes, and the route-family-to-service
-dependency map mirrored by the unified Node API. Route enforcement is currently
-wired explicitly at each route and must stay synchronized with the maps.
+The Python `src/util/runtime/services.py` is the schema owner; the Node
+`src/api/services/serviceRegistry.js` mirrors it read-only. **Canonical
+names: `ingest`, `edgewarn`, `nexrad`.** Each service owns
+`<BASE_DIR>/state/realtime/services/<name>.json` (heartbeat) and an adjacent
+`<name>.lock` (single-instance). Discovery reads **only** canonical files;
+unknown/retired filenames are ignored. Registry directory also holds
+`ingest-mrms-registry.json` / `edgewarn-mrms-registry.json` agreement records;
+input leases live under `state/realtime/leases`.
 
-## Canonical service names
+## Roles
 
-Exactly three canonical service names exist. The filenames beneath
-`<BASE_DIR>/state/realtime/services/` are the registry:
+- **`ingest`**: independent MRMS/RAP/GLM acquisition + readiness producer +
+  NWS loop. **Diagnostic only** — never proof an input is ready; **not
+  route-gated**; an ingest outage does not block already-published artifacts.
+- **`edgewarn`**: Core consumes readiness and publishes analysis.
+- **`nexrad`**: Level-II acquisition + compressed polar products; supervises
+  `NEXRAD Ingest` + `NEXRAD Render` children; `phase: supervising`;
+  `degraded_children` lists crash-loop-disabled children. Optional
+  `PrimaryActivityLease` `state/realtime/leases/primary-active.json` lets
+  NEXRAD yield to Core's bounded activity.
 
-| Name | Producer | Heartbeat file |
-| --- | --- | --- |
-| `edgewarn` | Primary EdgeWARN service (MRMS selection/ingest, detection, integration, tracking, CTAM, alerts, API indexes) | `services/edgewarn.json` |
-| `ewmrs` | EWMRS/accessory service (MRMS/GOES/RAP rendering, GOES ABI, METAR, NWS, WPC) | `services/ewmrs.json` |
-| `nexrad` | NEXRAD service (Level-II ingest and rendering) | `services/nexrad.json` |
+## Heartbeat record (schema version 1)
 
-The same names are used for single-instance locks, heartbeats, and API
-discovery. The active lease is a single `leases/primary-active.json` record
-owned by a run ID. Accessory loops (METAR, NWS, WPC, GOES ABI) are not top-level
-services; their status appears as child entries inside the EWMRS heartbeat.
+Atomically published compact JSON (`util.atomic.atomic_write_json`: sibling
+temp + `os.replace` + `fsync`; readers never see partial). **Required**:
+`schema_version: 1`, `service` (canonical), positive integer `pid`, `run_id`,
+`updated_at` (ISO-8601 UTC; naive→UTC). **Optional**: `phase` (default
+`unknown`; ingest `starting|polling|acquiring|degraded|stopping`; Core
+`starting|waiting|cycling|degraded`; nexrad `supervising`), `version`
+(release), `last_successful_activity` (ISO-8601 UTC `null` or valid;
+progress source), `degraded_children` (string array; `[]`). Unknown keys
+ignored. Published immediately then every `HEARTBEAT_MIN_INTERVAL_SECONDS`
+(2s ingest/Core; ~15s NEXRAD); publisher errors retry; **on clean shutdown
+the heartbeat file is removed → `disabled`; on crash it lingers → `stale`.**
+Services `run_id` per process. Container readiness probe:
+`python -m util.runtime.healthcheck` (read-only; active/degraded accepted).
 
-## Heartbeat schema
+## State classification
 
-Each heartbeat is a single JSON object constructed by `ServiceHeartbeat` and
-written atomically (sibling temporary file, `os.replace`; the final filename is
-the only commit point). Schema version 1:
+Order; first match wins. `age = now - updated_at`.
 
-```json
-{
-  "schema_version": 1,
-  "service": "ewmrs",
-  "pid": 12345,
-  "run_id": "<uuid>",
-  "updated_at": "2026-08-23T12:00:00+00:00",
-  "phase": "mrms-render",
-  "version": "3.0.2",
-  "last_successful_activity": "2026-08-23T11:59:40+00:00",
-  "degraded_children": []
-}
-```
+1. **`disabled`** — file absent (never started / cleanly stopped).
+2. **`unsupported-schema`** — file exists but unreadable/invalid JSON/not an
+   object/`schema_version != 1`/missing or invalid required fields/`pid`
+   not positive int/`service` mismatch (Node also requires service match
+   filename; Python requires canonical)/`last_successful_activity` invalid/
+   `degraded_children` not string array.
+3. **`stale`** — `|age| > service_stale_after_seconds` (also future-skewed
+   timestamps). Boundary equality not stale.
+4. **`stalled`** — only when progress bound configured (Node always passes
+   `service_progress_stale_after_seconds`; Python scan does not): missing
+   `last_successful_activity` counts as infinitely old; applies to `ingest`
+   + `edgewarn` (or any service with activity); `activity_age >
+   progress_stale_after_seconds || activity_age < -service_stale_after_seconds`.
+   **A fresh heartbeat does not prove work is progressing; live PIDs can be
+   stalled; `stalled` still serves published artifacts.**
+5. **`degraded`** — `degraded_children` non-empty. **Degraded services
+   still serve and count as ready.**
+6. **`active`**.
 
-Required fields: `schema_version`, `service`, `pid`, `run_id`, `updated_at`.
-`service` must be one of the canonical names. The Node API also requires it to
-match the filename; the Python diagnostic reader currently validates the name
-but does not enforce that filename match.
-`degraded_children` lists accessory children that are crash-looped or disabled;
-a service that is active but degraded still serves requests.
+`SERVICE_STATES = active, stale, stalled, disabled, degraded, unsupported-schema`.
+Node caches reads 1s per base dir. **A fresh heartbeat never overrides
+staged readiness.**
 
-Heartbeats are diagnostic. Correctness uses committed phase records and
-checkpoints; Python services never read heartbeats for correctness.
+## Bounds (api.yaml)
 
-## Heartbeat states
+- `api.server.service_stale_after_seconds`: **30** (required, >0; no env;
+  clock-skew bound too).
+- `api.server.service_progress_stale_after_seconds`: **600** (required, >0).
+- `api.server.enabled_services`: **`[ingest, edgewarn, nexrad]`**, subset of
+  canonical; **readiness-only** (not route gating, not which workers start).
+  Match deployed topology. `GET /health/ready` additionally requires `data/`
+  + `gui/`. `edgewarn run core` starts no NEXRAD; NEXRAD-less runs must drop
+  `nexrad`. `edgewarn run nexrad` only NEXRAD.
+- Related but **not** api.yaml: heartbeat interval 2s; NEXRAD child
+  `nexrad.timeouts.heartbeat_stale_seconds` 240 / `heartbeat_startup_grace_seconds`
+  60; supervisor restarts `runtime.supervisor`; `runtime.nexrad_coordination.*`.
 
-Derived from the heartbeat file, the current clock, and
-`config/api.yaml:server.service_stale_after_seconds`:
+## Single-instance lock
 
-- `active`: file exists, parses against schema version 1, and `updated_at` is
-  within the staleness threshold.
-- `stale`: file exists but `updated_at` is older than the threshold or is too
-  far in the future — crashed, hung, killed without cleanup, or clock skew.
-- `disabled`: no heartbeat file — never started or intentionally omitted.
-- `unsupported-schema`: file exists but fails validation against the supported
-  schema version.
-- `degraded`: active with non-empty `degraded_children`. Degraded services still
-  serve requests; degradation is surfaced, never fabricated as health.
+`ServiceLock(base_dir, name)`; canonical name; `_AdvisoryFileLock`
+cross-process `flock`/`msvcrt`, non-blocking, single attempt; failure →
+service exits; crashed owner releases OS lock; **no stale-lock stealing; the
+lock file is never read by the API; not removed on release**; lock adjacent
+to heartbeat. Heartbeat removed before lock release. Separate bounded
+`input_lock` (`state/input-pins.lock`, `runtime.handoff.input_lock_timeout_seconds`
+30), `PrimaryActivityLease` lock, and NEXRAD per-site locks are not the
+service registry.
 
-The API staleness threshold is intentionally independent of supervisor tuning
-and comes from `config/api.yaml:server.service_stale_after_seconds`.
+## Route gating + readiness
 
-## Route-family dependencies
+`createServiceGate`; **`requiredServiceForRoute`** (longest prefix):
+`/api/v3/cells→edgewarn`, `/api/v3/storm-snapshots→edgewarn`,
+`/api/v3/alert-snapshots→edgewarn`, `/api/v3/alerts→edgewarn`,
+`/api/v3/radar-sites→nexrad`. (`ingest` never gates; `/modules` and
+`/stormprob-fields` are gated at the router but are not in this advisory map.)
+Pass on
+`active`/`degraded`; else **503 `SERVICE_NOT_ENABLED`** `{service, state,
+lastSeen}`. **Published analysis artifacts stay readable during Core/ingest
+outages** (`/cells`, `/storm-snapshots`, `/alert-snapshots`, `/alerts`);
+`/modules`, `/stormprob-fields`, `/radar-sites` retain gating. Readiness
+(503) is independent. See [API v3](../api/unified_v3.md).
 
-Gated public route families declare a required service. Requests whose required
-service is neither active nor degraded fail with HTTP 503 and the structured
-`SERVICE_NOT_ENABLED` error envelope rather than serving stale artifacts
-silently.
+## Correctness is not heartbeat
 
-| Route family | Required service |
-| --- | --- |
-| `/api/v3/cells*`, `/api/v3/storm-snapshots*`, `/api/v3/alert-snapshots*`, `/api/v3/alerts*`, `/api/v3/modules*`, `/api/v2/features/*` | `edgewarn` |
-| `/api/v3/render-products*`, `/api/v3/models/rap/*`, `/api/v3/analyses/wpc/*` | `ewmrs` |
-| `/api/v3/radar-sites*` | `nexrad` |
-| Legacy adapters (`/renders/*`, `/wpc/*`, `/rap/*`, `/nexrad/*`) | same service as the v3 family they adapt, except retired PNG routes |
-
-METAR observation routes, discovery, health, and OpenAPI routes are intentionally
-ungated.
-
-## Implementation
-
-- Registry, schema, writer, and state classification: `src/util/runtime/services.py`
-- Explicit route gates and registry classification: `src/api/middleware/serviceGate.js`,
-  `src/api/routes/v3/index.js`, and `src/api/routes/compatibility/index.js`
-- Jest coverage: `tests/api/test_service_registry.js` and related route tests
+Core scheduling uses **committed staged readiness**
+(`state/realtime/ingest/v1`, `core-start-ready`/`core-integration-ready`/
+`core-final-ready`, `terminal`), registry/dependency agreement
+(`ingest-mrms-registry.json`, `edgewarn-mrms-registry.json`,
+`schema_version`, `contract_version`, `fingerprint`, `dependency_fingerprint`,
+`run_id` match, producer `ingest`, stale check on `ingest` heartbeat
+`active`/`degraded`, **not** `stalled` progress, no substitution for valid
+local inputs), and exact input validation (identity, digest, contained path,
+alignment, fingerprints). `runtime.consumers.core_readiness_seconds` (0.1–1).
+Signals and shutdown bounded; child degradation visible in the owning
+heartbeat. **Python and Node canonical names, schema version, and route maps
+must agree.** See [ingestion](ingestion.md).
