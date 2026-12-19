@@ -139,9 +139,10 @@ def test_publish_cycle_writes_each_index_once_after_cleanup(mock_io_manager, moc
         monkeypatch.setattr(manager, "_load_database_projection", lambda: ([], {"102": 0.0}))
         manager.publish_cycle_indexes("20230101-120000", [101])
 
-    assert [name for name, _ in writes] == ["cell_index.json", "stormcell_index.json"]
-    assert writes[0][1]["cellIds"] == [101]
-    assert writes[1][1]["timestamps"] == ["20230101-120000"]
+    assert [name for name, _ in writes] == [
+        "field_index.json", "cell_index.json", "stormcell_index.json"]
+    assert writes[1][1]["cellIds"] == [101]
+    assert writes[2][1]["timestamps"] == ["20230101-120000"]
     assert not (cell_dir / "102.json").exists()
 
 
@@ -189,3 +190,46 @@ def test_historical_old_scan_keeps_inactive_files_and_rebuilds_corrupt_indexes(
     assert (cell_dir / "102.json").exists()
     assert json.loads((cell_dir / "cell_index.json").read_text())["cellIds"] == [102]
     assert json.loads((storm_dir / "stormcell_index.json").read_text())["timestamps"] == ["20230101-115500"]
+
+
+def test_database_projection_cleanup_deletes_orphaned_cell_files(index_manager, mock_fs, monkeypatch):
+    orphan = mock_fs / "cell" / "999.json"
+    orphan.write_text("[]")
+    os.utime(orphan, (0, 0))
+    monkeypatch.setattr(index_manager, "_load_database_projection", lambda: ([], {}))
+    index_manager.remove_old_cells = True
+    index_manager.publish_cycle_indexes("20261007-180000", [])
+    assert not orphan.exists()
+
+
+def test_field_index_lists_canonical_cycle_keys(mock_io_manager, mock_fs, monkeypatch):
+    from EdgeWARN.api_integration import index_manager as module
+    from EdgeWARN.stormprob import field
+
+    fields = mock_fs / "stormprob" / "fields"
+    fields.mkdir(parents=True, exist_ok=True)
+    (fields / "stormprob_field_20240501-120000.bin.gz").write_bytes(
+        field.encode_field([], "2024-05-01T12:00:00Z",
+                           domain=field.Domain(30.0, 260.0, 31.0, 261.0))
+    )
+    with patch.object(module.fs, "STORMPROB_FIELDS_DIR", fields):
+        manager = APIIndexManager(mock_io_manager, remove_old_cells=False)
+        monkeypatch.setattr(module, "stormprob_field_max_age_minutes", lambda: 600)
+        manager._publish_field_index()
+
+    assert json.loads((fields / "field_index.json").read_text())["timestamps"] == [
+        "20240501-120000"]
+
+
+def test_stormcell_index_lists_snapshot_files_the_database_pruned(index_manager, mock_fs, monkeypatch):
+    """StormProb prunes cycle rows on a shorter budget than snapshot-file retention."""
+    storm_dir = mock_fs / "stormcell"
+    (storm_dir / "stormcells_20230101-120000.json").touch()
+    (storm_dir / "stormcells_20230101-120500.json").touch()
+    monkeypatch.setattr(index_manager, "_load_database_projection", lambda: (["20230101-120500"], {}))
+
+    index_manager.initialize_indexes()
+    index_manager.publish_cycle_indexes("20230101-120500", [])
+
+    data = json.loads((storm_dir / "stormcell_index.json").read_text())
+    assert data["timestamps"] == ["20230101-120000", "20230101-120500"]

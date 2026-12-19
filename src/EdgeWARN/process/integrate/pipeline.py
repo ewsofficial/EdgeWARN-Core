@@ -7,11 +7,12 @@ from datetime import datetime, timedelta, timezone
 
 import util.file as fs
 from common.ingest.manifest import CycleInputManifest
+from util.grib_loader import eccodes_thread_safe
 from util.io import IOManager
 from util.performance import tracker as perf_tracker
 
 from EdgeWARN.process.detect.tools.save import CellDataSaver
-from EdgeWARN.process.integrate.config import get_datasets_config, probsevere_field_map
+from EdgeWARN.process.integrate.config import get_datasets_config, probsevere_field_map, stats_file_workers
 from EdgeWARN.process.integrate.integrate import StormCellIntegrator
 from EdgeWARN.process.integrate.integrate_glm import integrate_glm
 from EdgeWARN.process.integrate.integrate_rap import get_rap_output_roots, integrate_rap
@@ -34,9 +35,22 @@ def _run_step(step_name, action):
         raise
 
 
-def _selected_input_path(filepath, input_manifest):
+def _selected_input_path(filepath, input_manifest, product=None):
+    from common.ingest.mrms.config import get_registry
+    registry = get_registry()
+    if product is None:
+        from common.ingest.mrms.core_contract import LEGACY_ALIASES
+        product = next((identity for alias, identity in LEGACY_ALIASES.items()
+                        if getattr(fs, alias, None) == filepath), None)
+    if product is not None and registry is not None and not registry.is_enabled(product):
+        return None
     if input_manifest is not None:
-        record = input_manifest.latest_for_directory(filepath)
+        if product is not None:
+            records = [r for r in input_manifest.current_inputs(family="mrms")
+                       if r.product == product and r.validated]
+            record = max(records, key=lambda r: r.analysis_time, default=None)
+        else:
+            record = input_manifest.latest_for_directory(filepath)
         return record.local_path if record is not None else None
 
     latest_files = fs.latest_files(filepath, 1)
@@ -47,19 +61,37 @@ def _selection_label(input_manifest):
     return "pinned" if input_manifest is not None else "latest"
 
 
+def _stats_scratch_cells(cells):
+    """Write targets for one statistics file: id plus an empty property bag.
+
+    ``integrate_multi_stats`` only reads ``id`` and the shared cell contexts and
+    only writes its own configured keys, so each file can fill a scratch copy
+    concurrently. A cell without ``properties`` keeps that shape so the merge
+    adds the mapping exactly where the serial loop would have.
+    """
+    scratch = []
+    for cell in cells:
+        scratch_cell = {"id": cell.get("id")}
+        if "properties" in cell:
+            scratch_cell["properties"] = {}
+        scratch.append(scratch_cell)
+    return scratch
+
+
 def _integrate_dataset_groups(integrator, cells, input_manifest=None):
     grouped_configs = defaultdict(list)
     for config in get_datasets_config():
         grouped_configs[config["filepath"]].append(config)
 
-    result_cells = cells
-    cell_contexts = integrator.build_cell_contexts(result_cells)
+    cell_contexts = integrator.build_cell_contexts(cells)
+
+    jobs = []
     for filepath, group_list in grouped_configs.items():
         name_list = [c["name"] for c in group_list]
         name_str = ", ".join(name_list)
 
         try:
-            selected_file = _selected_input_path(filepath, input_manifest)
+            selected_file = _selected_input_path(filepath, input_manifest, group_list[0].get("product"))
             if selected_file is None:
                 io_manager.write_warning(f"No files found for {name_str} at {filepath}, skipping")
                 continue
@@ -68,24 +100,69 @@ def _integrate_dataset_groups(integrator, cells, input_manifest=None):
                 f"Using {_selection_label(input_manifest)} input for "
                 f"{name_str}: {selected_file}"
             )
-
-            # Manifest records intentionally retain ``Path`` values so their
-            # identity is immutable through the cycle.  The statistics
-            # integrator predates that contract and determines its reader via
-            # ``str.endswith``; convert only at this legacy boundary.
-            result_cells = _run_step(
-                f"Integration - {name_str}",
-                lambda: integrator.integrate_multi_stats(
-                    str(selected_file),
-                    result_cells,
-                    group_list,
-                    cell_contexts=cell_contexts,
-                ),
-            )
-            io_manager.write_debug(f"Integration completed for {name_str}")
-
+            jobs.append((name_str, selected_file, group_list))
         except Exception as e:
             io_manager.write_error(f"Failed to integrate {name_str} data: {e}")
+
+    def _run_job(job):
+        name_str, selected_file, group_list = job
+        # Manifest records intentionally retain ``Path`` values so their
+        # identity is immutable through the cycle.  The statistics
+        # integrator predates that contract and determines its reader via
+        # ``str.endswith``; convert only at this legacy boundary.
+        return _run_step(
+            f"Integration - {name_str}",
+            lambda: integrator.integrate_multi_stats(
+                str(selected_file),
+                _stats_scratch_cells(cells),
+                group_list,
+                cell_contexts=cell_contexts,
+            ),
+        )
+
+    # GRIB decodes release the GIL, so GRIB files decode concurrently. Each
+    # decode holds a full CONUS grid, which is why the pool is small and
+    # configured. HDF5/netCDF reads are not thread safe, so any non-GRIB file
+    # stays on the calling thread, exactly as before.
+    outcomes = [None] * len(jobs)
+
+    def _record(index):
+        try:
+            outcomes[index] = (jobs[index], _run_job(jobs[index]), None)
+        except Exception as e:
+            outcomes[index] = (jobs[index], None, e)
+
+    pooled = [index for index, job in enumerate(jobs) if str(job[1]).endswith(".grib2")]
+    max_workers = min(stats_file_workers(), len(pooled))
+    if max_workers < 2 or not eccodes_thread_safe():
+        pooled = []
+    pooled_set = set(pooled)
+
+    if pooled:
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="stats-file") as executor:
+            futures = [executor.submit(_record, index) for index in pooled]
+            for index in range(len(jobs)):
+                if index not in pooled_set:
+                    _record(index)
+            for future in futures:
+                future.result()
+    else:
+        for index in range(len(jobs)):
+            _record(index)
+
+    # Merge in catalog order so property insertion order and last-writer
+    # semantics match the former one-file-at-a-time loop.
+    result_cells = cells
+    for (name_str, _selected_file, _group_list), scratch, error in outcomes:
+        if error is not None:
+            io_manager.write_error(f"Failed to integrate {name_str} data: {error}")
+            continue
+        if result_cells is cells:
+            result_cells = copy.deepcopy(cells)
+        for target_cell, scratch_cell in zip(result_cells, scratch):
+            if "properties" in scratch_cell:
+                target_cell.setdefault("properties", {}).update(scratch_cell["properties"])
+        io_manager.write_debug(f"Integration completed for {name_str}")
 
     return result_cells
 
@@ -96,8 +173,15 @@ def _integrate_azshear(integrator, cells, input_manifest=None):
         return cells
 
     try:
-        low_file = _selected_input_path(fs.MRMS_AZSHEARLOW_DIR, input_manifest)
-        mid_file = _selected_input_path(fs.MRMS_AZSHEARMID_DIR, input_manifest)
+        from common.ingest.mrms.config import get_registry
+        registry = get_registry()
+        low = "MergedAzShear_0-2kmAGL_00.50"
+        mid = "MergedAzShear_3-6kmAGL_00.50"
+        if registry is not None and not all(registry.is_enabled(p) for p in (low, mid)):
+            io_manager.write_warning("AzShear support inputs disabled by ingestion configuration")
+            return cells
+        low_file = _selected_input_path(fs.MRMS_AZSHEARLOW_DIR, input_manifest, low)
+        mid_file = _selected_input_path(fs.MRMS_AZSHEARMID_DIR, input_manifest, mid)
         if low_file and mid_file:
             io_manager.write_info(f"Integrating AzShear support features for {len(cells)} cells")
             return _run_step(
@@ -121,6 +205,7 @@ def _integrate_probsevere(integrator, cells, input_manifest=None):
         selected_file = _selected_input_path(
             fs.MRMS_PROBSEVERE_DIR,
             input_manifest,
+            "ProbSevere",
         )
         if selected_file is None:
             io_manager.write_warning("No ProbSevere files found, skipping ProbSevere integration")
@@ -433,7 +518,8 @@ def _attach_stormprob_inputs(cells, timestamp, input_manifest=None):
     return cells
 
 
-def _run_ctam_if_enabled(cells, timestamp, disable_ctam, json_path=None, input_manifest=None, disable_ctam_modules=False):
+def _run_ctam_if_enabled(cells, timestamp, disable_ctam, json_path=None, input_manifest=None,
+                         disable_ctam_modules=False, disable_stormprob=False, frozen_discovery=None):
     if disable_ctam:
         io_manager.write_info("CTAM module execution disabled via command-line flag")
         return cells, None
@@ -455,11 +541,16 @@ def _run_ctam_if_enabled(cells, timestamp, disable_ctam, json_path=None, input_m
                 json_path=json_path,
                 input_manifest=input_manifest,
                 disable_ctam_modules=disable_ctam_modules,
+                disable_stormprob=disable_stormprob,
+                frozen_discovery=frozen_discovery,
             ),
         )
         cells = ctam_result.cells
         io_manager.write_debug("CTAM module execution completed successfully")
     except Exception as e:
+        from EdgeWARN.ctam.preflight import StormProbDependencyError
+        if isinstance(e, StormProbDependencyError):
+            raise
         io_manager.write_error(f"Failed to run CTAM modules: {e}")
 
         ctam_result = None
@@ -509,7 +600,8 @@ def _public_route_payloads(timestamp, ctam_result):
     return payloads
 
 
-def _publish_cycle(handler, timestamp, cells, json_path, remove_old_cells, input_manifest=None, ctam_result=None):
+def _publish_cycle(handler, timestamp, cells, json_path, remove_old_cells, input_manifest=None,
+                   ctam_result=None, *, disable_stormprob=False):
     """Commit StormProb inputs, then publish derived JSON and indexes."""
     from EdgeWARN.ctam.publication import CTAMPublicationCoordinator
     from EdgeWARN.stormprob.database import StormProbRepository, clean_public_projection
@@ -534,38 +626,87 @@ def _publish_cycle(handler, timestamp, cells, json_path, remove_old_cells, input
     forecasts = []
     for cell in cells:
         result = (cell.get("modules") or {}).get("StormProb") or {}
-        if result.get("status") in {"success", "error", "skipped"}:
+        if result.get("status") in {"success", "partial", "error", "skipped"}:
             forecasts.extend(result.get("leads", []))
     publication_started = time.perf_counter()
     sqlite_started = time.perf_counter()
     repository.commit_cycle(str(timestamp), timestamp, cells, manifest_record,
                             projection_cells=projected_cells, projection_path=json_path,
-                            forecasts=forecasts or None)
+                            forecasts=forecasts or None,
+                            forecast_policy="preserve" if disable_stormprob else "invalidate",
+                            write_pending_forecasts=not disable_stormprob)
     sqlite_seconds = time.perf_counter() - sqlite_started
+    field_payload = None
+    field_seconds = 0.0
+    if not disable_stormprob:
+        field_started = time.perf_counter()
+        try:
+            from EdgeWARN.stormprob import field as stormprob_field
+
+            patches = []
+            failed_fields = 0
+            for cell in cells:
+                if not isinstance(cell, dict):
+                    continue
+                result = (cell.get("modules") or {}).get("StormProb") or {}
+                if result.get("field_status") == "error":
+                    failed_fields += 1
+                record = cell.get("stormprob")
+                if isinstance(record, dict) and isinstance(record.get("field_patch"), dict):
+                    patches.append(record["field_patch"])
+            payload = stormprob_field.encode_field(patches, timestamp)
+            if not payload.startswith(stormprob_field.MAGIC):
+                raise ValueError("encoded field artifact lacks its magic header")
+            field_payload = payload
+            if failed_fields:
+                io_manager.write_warning(
+                    f"StormProb probability field omitted {failed_fields} cell(s) "
+                    "after rasterization errors"
+                )
+        except Exception as exc:
+            io_manager.write_warning(f"Failed to encode StormProb probability field: {exc}")
+        field_seconds = time.perf_counter() - field_started
     coordinator = CTAMPublicationCoordinator(fs.DATA_DIR / "ctam" / "transactions")
     coordinator.recover()
     index_seconds = 0.0
+    field_publish_seconds = 0.0
 
     def _publish_indexes():
-        nonlocal index_seconds
-        started = time.perf_counter()
+        nonlocal index_seconds, field_publish_seconds
+        field_started = time.perf_counter()
+        if field_payload is not None:
+            # The field is written only after every JSON target of this cycle
+            # has been replaced, so an artifact never appears for an unpublished
+            # scan. A field failure still publishes the cycle and its indexes.
+            try:
+                from EdgeWARN.stormprob.database import field_path
+                from util.atomic import atomic_write_bytes
+
+                atomic_write_bytes(field_path(timestamp), field_payload)
+            except Exception as exc:
+                io_manager.write_warning(
+                    f"Failed to publish StormProb probability field: {exc}"
+                )
+        field_publish_seconds = time.perf_counter() - field_started
+        index_started = time.perf_counter()
         try:
             _update_api_indexes(projected_cells, remove_old_cells, timestamp)
         finally:
-            index_seconds = time.perf_counter() - started
+            index_seconds = time.perf_counter() - index_started
 
     filesystem_started = time.perf_counter()
     snapshot["modified"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     coordinator.publish(payloads, publish_indexes=_publish_indexes, transaction_id=str(timestamp).replace(":", "-"),
                         db_dependency={"path": str(repository.path), "cycle_id": str(timestamp)})
-    filesystem_seconds = time.perf_counter() - filesystem_started - index_seconds
+    filesystem_seconds = (time.perf_counter() - filesystem_started
+                          - index_seconds - field_publish_seconds)
     repository.mark_projection_published(str(timestamp))
     from EdgeWARN.api_integration.config import (
         remove_old_cells_realtime,
         stormprob_inactive_cell_max_age_minutes,
     )
     prune_inactive = remove_old_cells_realtime() if remove_old_cells is None else remove_old_cells
-    if prune_inactive:
+    if prune_inactive and not disable_stormprob:
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=stormprob_inactive_cell_max_age_minutes())
         try:
             (
@@ -580,13 +721,14 @@ def _publish_cycle(handler, timestamp, cells, json_path, remove_old_cells, input
                     f"forecasts={forecasts_removed} observations={observations_removed} "
                     f"cycle_projections={projections_scrubbed} cycles={cycles_removed}"
                 )
-                _update_api_indexes(projected_cells, remove_old_cells, timestamp)
         except Exception as exc:
             io_manager.write_warning(f"Failed to prune inactive StormProb data: {exc}")
     io_manager.write_info(
         "Publication phases "
         f"cycle_id={timestamp} cells={len(projected_cells)} "
         f"sqlite_transaction_seconds={sqlite_seconds:.6f} "
+        f"field_seconds={field_seconds:.6f} "
+        f"field_publish_seconds={field_publish_seconds:.6f} "
         f"filesystem_publication_seconds={filesystem_seconds:.6f} "
         f"api_index_seconds={index_seconds:.6f} "
         f"total_seconds={time.perf_counter() - publication_started:.6f}"
@@ -642,8 +784,11 @@ def main(
     remove_old_cells=None,
     disable_ctam=False,
     disable_ctam_modules=False,
+    disable_stormprob=False,
+    frozen_discovery=None,
     mrms_core_only=False,
     input_manifest: CycleInputManifest | None = None,
+    final_input_provider=None,
 ):
     handler = StatFileHandler(io_manager)
     integrator = StormCellIntegrator(io_manager)
@@ -661,16 +806,34 @@ def main(
         include_rap=not mrms_core_only,
         input_manifest=input_manifest,
     )
-    result_cells = _run_step(
-        "Integration - StormProb Inputs",
-        lambda: _attach_stormprob_inputs(result_cells, timestamp, input_manifest),
-    )
+    if final_input_provider is not None:
+        final_manifest = final_input_provider()
+        if final_manifest is None:
+            raise RuntimeError("Final optional-input snapshot was not published")
+        initial = set(input_manifest.inputs) if input_manifest is not None else set()
+        added = tuple(record for record in final_manifest.current_inputs()
+                      if record not in initial)
+        if added:
+            result_cells = _run_parallel_enrichment(
+                integrator, result_cells, include_glm=False, include_rap=False,
+                input_manifest=CycleInputManifest(cycle_time=final_manifest.cycle_time, inputs=added),
+            )
+        input_manifest = final_manifest
+    if not disable_ctam and not disable_stormprob:
+        result_cells = _run_step(
+            "Integration - StormProb Inputs",
+            lambda: _attach_stormprob_inputs(result_cells, timestamp, input_manifest),
+        )
+        from EdgeWARN.ctam.preflight import validate_stormprob_cycle
+        validate_stormprob_cycle(result_cells, input_manifest)
     # Forecast inference reads only committed database rows. Commit the input
     # side of this cycle before CTAM; publication below upgrades the pending
     # four-lead rows and publishes the derived projections afterward.
     try:
         from EdgeWARN.stormprob.database import StormProbRepository
-        StormProbRepository().commit_cycle(str(timestamp), timestamp, result_cells)
+        StormProbRepository().commit_cycle(
+            str(timestamp), timestamp, result_cells,
+            forecast_policy="preserve", write_pending_forecasts=False)
     except Exception as exc:
         io_manager.write_warning(f"StormProb input commit failed before CTAM: {exc}")
     ctam_output = _run_ctam_if_enabled(
@@ -680,6 +843,8 @@ def main(
         json_path=json_path,
         input_manifest=input_manifest,
         disable_ctam_modules=disable_ctam_modules,
+        disable_stormprob=disable_stormprob,
+        frozen_discovery=frozen_discovery,
     )
     # Preserve compatibility with tests and integrations that replace the
     # historical helper and return only the cell list.
@@ -689,7 +854,10 @@ def main(
         result_cells, ctam_result = ctam_output, None
 
     try:
-        _run_step("Integration - Publication", lambda: _publish_cycle(handler, timestamp, result_cells, json_path, remove_old_cells, input_manifest, ctam_result))
+        _run_step("Integration - Publication", lambda: _publish_cycle(
+            handler, timestamp, result_cells, json_path, remove_old_cells,
+            input_manifest, ctam_result,
+            disable_stormprob=disable_ctam or disable_stormprob))
     except Exception as exc:
         io_manager.write_error(f"Failed to save integrated stormcells to {json_path}: {exc}")
         raise

@@ -212,8 +212,6 @@ def parse_selector(raw: str) -> Selector:
             f"legal product id: it must start with a letter or digit, use only "
             f"letters, digits and '. _ -', and be at most 128 characters"
         )
-    _validate_product_against_catalog(raw, family, product)
-
     return Selector(raw=raw, kind="input", family=family, product=product, role=role)
 
 
@@ -232,38 +230,17 @@ def _unknown_selector_message(raw: str) -> str:
     )
 
 
-def _validate_product_against_catalog(raw: str, family: str, product: str) -> None:
-    """Reject a product typo at discovery, using the host's existing catalogs.
-
-    The catalog accessors are imported lazily: ``parse_manifest`` must not drag
-    the ingest and integration configuration stack into every importer of this
-    module. If a catalog cannot be loaded -- a config error, a stripped test
-    environment -- the product is treated as unvalidated rather than blamed on
-    the module author, but the family and role checks still stand.
-    """
-    try:
-        known = _catalog_products(family)
-    except Exception:  # pragma: no cover - depends on host config health
-        return
-    if not known:
-        return
-    if product not in known:
-        raise ManifestError(
-            f"requires.selector {raw!r} names product {product!r}, which is not in "
-            f"the host's {family} catalog. Known {family} products include: "
-            f"{', '.join(sorted(known)[:8])}"
-            f"{' ...' if len(known) > 8 else ''}"
-        )
-
-
 def _catalog_products(family: str) -> frozenset[str]:
     if family == "mrms":
-        from common.ingest.mrms.config import get_mrms_modifiers
+        from common.ingest.mrms.config import get_mrms_modifiers, get_registry
 
-        # (region, product, outdir) triples. ProbSevere carries product None,
-        # which is not addressable by a product selector.
+        registry = get_registry()
+        if registry is not None:
+            return frozenset(spec.product_id for spec in registry.products)
+        # The v1 source modifier is null for the ProbSevere JSON adapter.
         return frozenset(
-            product for _region, product, _outdir in get_mrms_modifiers() if product
+            product or "ProbSevere"
+            for _region, product, _outdir in get_mrms_modifiers()
         )
     if family == "goes":
         from common.ingest.mrms.config import get_goes_modifiers
@@ -331,6 +308,12 @@ def parse_manifest(manifest_path: Path) -> ModuleManifest:
     requires = _require_requires(raw)
     writes = _require_writes(raw, module_id, name)
     public_routes = _require_public_routes(raw)
+    if not writes and not public_routes:
+        # [[writes]] is optional: a module may publish only public routes.
+        raise ManifestError(
+            "no [[writes]] or [[public_routes]] blocks; a module that declares no "
+            "output has nothing to contribute, so its manifest is incomplete"
+        )
 
     return ModuleManifest(
         module_id=module_id,
@@ -726,11 +709,6 @@ def _require_writes(raw: dict, module_id: str, name: str) -> tuple[ModuleWrite, 
     blocks = raw.get("writes", [])
     if not isinstance(blocks, list):
         raise ManifestError("'writes' must be a list of [[writes]] blocks")
-    if not blocks:
-        raise ManifestError(
-            "no [[writes]] blocks; a module that declares no output has nothing to "
-            "contribute, so its manifest is incomplete"
-        )
     parsed: list[ModuleWrite] = []
     seen: set[tuple[str, str]] = set()
     for index, block in enumerate(blocks):
@@ -778,7 +756,8 @@ def validate_write_pointer(
     Pointer has no traversal semantics, so a ``..`` segment is a literal key
     name. Normalizing it as a path is what would turn
     ``/modules/Foo/../id`` into a write to ``/id``. See
-    ``plans/modular-ctam-phase0-findings.md`` section 10.
+    the retired Phase 0 findings, section 10
+    (``git show 93bbcc0e^:plans/modular-ctam-phase0-findings.md``).
     """
     prefix = POINTER_PREFIXES[resource]
     if not pointer.startswith(prefix + "/"):
