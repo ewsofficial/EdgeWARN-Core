@@ -190,7 +190,6 @@ def test_predicted_only_cycle_skips_inference_without_fatal_supervision(tmp_path
 
 
 def test_reacquired_cell_allows_predicted_history_but_rejects_bad_observed_history(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from EdgeWARN.ctam import builtins
     from EdgeWARN.ctam.run import _run_builtin_stormprob
 
@@ -202,7 +201,10 @@ def test_reacquired_cell_allows_predicted_history_but_rejects_bad_observed_histo
                 "lineage": {"tracking_mode": "predicted"}}]
     repository = SimpleNamespace(model_inputs=lambda *a, **kw: {"history_mask": [True]},
                                  feature_history=lambda *a, **kw: history)
-    service = SimpleNamespace(repository=repository, preload_previous_alerts=lambda ids: None)
+    service = builtins.StormProbCycleService.__new__(builtins.StormProbCycleService)
+    service.repository = repository
+    service._previous_alerts = None
+    service.preload_previous_alerts = lambda ids: None
 
     class Adapter:
         name = "StormProb"
