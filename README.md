@@ -72,6 +72,10 @@ Runtime files live under `~/EdgeWARN_input` on POSIX or `C:\EdgeWARN_input` on
 Windows; override with `--base-dir` or `EDGEWARN_BASE_DIR`. Data and state are
 outside the repository. `gui/NEXRAD` holds radar products.
 
+Alert and StormProb polygons report covered population (WorldPop, CC BY 4.0) once
+`python scripts/download_population.py` has built `assets/population/`; see
+[INSTALLATION.md](INSTALLATION.md).
+
 ## Historical processing and tests
 
 ```bash

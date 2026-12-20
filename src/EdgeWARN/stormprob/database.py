@@ -165,7 +165,7 @@ def clean_public_projection(value: Any) -> Any:
                 "status": lead.get("status"),
             }
             if lead.get("status") == "ok":
-                for key in ("east_km", "north_km", "predicted_centroid", "polygon"):
+                for key in ("east_km", "north_km", "predicted_centroid", "polygon", "population"):
                     item[key] = lead.get(key)
             else:
                 item["reason"] = lead.get("reason")

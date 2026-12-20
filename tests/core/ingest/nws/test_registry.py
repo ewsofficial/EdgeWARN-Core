@@ -393,8 +393,12 @@ class TestPersistence:
         assert (temp_registry_dir / "ids").exists()
         assert (temp_registry_dir / "timestamps").exists()
 
-    def test_save_writes_enriched_timestamp_snapshot(self, temp_registry_dir, sample_feature):
+    def test_save_writes_enriched_timestamp_snapshot(self, temp_registry_dir, sample_feature, monkeypatch):
         """Test timestamp snapshots include precomputed official alert summaries."""
+        import common.ingest.nws.registry as reg
+
+        summary = {"total": 5, "under_5": 0, "age_65_plus": 1, "coverage": 1.0, "source": "t"}
+        monkeypatch.setattr(reg, "summarize_population", lambda geometry: summary)
         current_time = datetime(2026, 2, 23, 21, 0, tzinfo=timezone.utc)
 
         registry = AlertRegistry(temp_registry_dir)
@@ -416,7 +420,8 @@ class TestPersistence:
             "geometry": {
                 "type": "Polygon",
                 "coordinates": [[[-97.0, 35.0], [-97.0, 36.0], [-96.0, 36.0], [-96.0, 35.0], [-97.0, 35.0]]]
-            }
+            },
+            "population": summary,
         }]
 
     def test_load_corrupted_file(self, temp_registry_dir):
@@ -546,3 +551,31 @@ class TestDecimalEncoder:
         parsed = json.loads(result)
         assert parsed["string"] == "test"
         assert parsed["int"] == 42
+
+
+class TestSnapshotPopulation:
+    def test_population_cached_until_geometry_changes(self, registry, sample_feature, monkeypatch):
+        import common.ingest.nws.registry as reg
+
+        calls = []
+        monkeypatch.setattr(reg, "summarize_population",
+                            lambda geometry: calls.append(geometry) or {"total": len(calls)})
+        data = {"feature": sample_feature}
+        first = registry._build_snapshot_alert("a", data)
+        again = registry._build_snapshot_alert("a", data)
+        assert first["population"] == again["population"] == {"total": 1}
+        assert len(calls) == 1
+
+        changed = dict(sample_feature, geometry={
+            "type": "Polygon",
+            "coordinates": [[[-98.0, 35.0], [-98.0, 36.0], [-97.0, 36.0], [-98.0, 35.0]]]})
+        assert registry._build_snapshot_alert("a", {"feature": changed})["population"] == {"total": 2}
+
+    def test_save_drops_inactive_cache_entries(self, registry, sample_feature, monkeypatch):
+        import common.ingest.nws.registry as reg
+
+        monkeypatch.setattr(reg, "summarize_population", lambda geometry: None)
+        registry._registry["last_updated"] = "2026-02-23T21:00:00Z"
+        registry._population_cache["gone"] = ("x", None)
+        registry.save()
+        assert "gone" not in registry._population_cache

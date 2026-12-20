@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 
+from common.population.grid import summarize as summarize_population
 from EdgeWARN.alerts import AlertManager
 from EdgeWARN.alerts.schema import AlertPayload
 from EdgeWARN.stormprob import MODEL_VERSION, assets, field, onnx_runtime, postprocess
@@ -237,6 +238,7 @@ class BuiltinStormProbAdapter:
                 **common, "status": "ok", "reason": None,
                 "east_km": east, "north_km": north,
                 "predicted_centroid": [lat, lon], "polygon": polygon,
+                "population": summarize_population(polygon),
                 "probability_threshold": postprocess.THRESHOLD,
                 "metadata": {**metadata,
                              "geometry_kind": postprocess.OPERATIONAL_GEOMETRY_VERSION,
@@ -361,6 +363,8 @@ class BuiltinStormProbAdapter:
         sweep = swept_envelope_0_30(current_polygon=_geojson_polygon(cell),
                                     lead_15=leads[15].get("polygon"),
                                     lead_30=leads[30].get("polygon"))
+        if sweep.get("status") == "ok":
+            sweep["population"] = summarize_population(sweep["geometry"])
         result["alert_geometry"] = sweep
         if sweep.get("status") != "ok":
             return []
@@ -370,7 +374,8 @@ class BuiltinStormProbAdapter:
             return []
         return [AlertPayload("TSTM", self.name, str(cell.get("id", "unknown_cell")),
             geojson_to_alert_ring(sweep["geometry"]), effective,
-            effective + timedelta(minutes=30), threats={"geometry_kind": sweep["geometry_kind"]})]
+            effective + timedelta(minutes=30), threats={"geometry_kind": sweep["geometry_kind"],
+                     "population": sweep["population"]})]
 
     def publish_alerts(self, alerts: list[AlertPayload]) -> int:
         return self._service.publish(alerts)

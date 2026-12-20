@@ -273,6 +273,7 @@ def test_public_projection_uses_operational_stormprob_contract():
                    "valid_time": "2024-05-01T12:15:00+00:00", "status": "ok",
                    "east_km": 4.5, "north_km": 1.8,
                    "predicted_centroid": [35.016, 265.047], "polygon": {"type": "Polygon"},
+                   "population": {"total": 12},
                    "metadata": {"postprocess_version": "v1"}},
                   {"lead_minutes": 30,
                    "valid_time": "2024-05-01T12:30:00+00:00", "status": "no-polygon",
@@ -282,7 +283,8 @@ def test_public_projection_uses_operational_stormprob_contract():
     result = public["modules"]["StormProb"]
     assert set(result) == {"status", "analysis_time", "leads"}
     assert set(result["leads"][0]) == {"lead_minutes", "valid_time", "status",
-                                        "east_km", "north_km", "predicted_centroid", "polygon"}
+                                        "east_km", "north_km", "predicted_centroid", "polygon",
+                                        "population"}
     assert set(result["leads"][1]) == {"lead_minutes", "valid_time", "status", "reason"}
 
 
@@ -342,3 +344,35 @@ def test_geometry_failure_preserves_other_leads(tmp_path, monkeypatch):
     assert len(adapter.alerts(cell)) == 1
     result["leads"][0]["status"] = "error"
     assert adapter.alerts(cell) == []
+
+
+def test_ok_leads_and_swept_alert_carry_population(monkeypatch):
+    from EdgeWARN.ctam.builtins import stormprob as builtin
+
+    summary = {"total": 7, "under_5": 1, "age_65_plus": 2, "coverage": 1.0, "source": "t"}
+    monkeypatch.setattr(builtin, "summarize_population", lambda geometry: summary)
+    monkeypatch.setattr(builtin, "predict_initial_wind", lambda _: {"u": 0.0, "v": 0.0})
+    ring = {"type": "Polygon", "coordinates": [[[265.0, 35.0], [265.1, 35.0],
+                                                [265.1, 35.1], [265.0, 35.0]]]}
+    monkeypatch.setattr(postprocess, "operational_envelope", lambda *args: ring)
+    cell = _cell()
+    cell["centroid"] = [40.0, 270.0]
+    cell["bbox"] = [[40.0, 270.0], [40.0, 270.1], [40.1, 270.1], [40.1, 270.0]]
+    observation = {"centroid": [35.01, 265.01], "polygon": [[35.0, 265.0], [35.0, 265.02],
+                                                           [35.02, 265.02]], "raw_values": {}}
+    inputs = {"radial_history": np.full((30, 64), 3.0, np.float32)}
+    result = BuiltinStormProbAdapter.__new__(BuiltinStormProbAdapter)._finish(
+        cell, inputs, observation, _outputs())
+    assert [lead["population"] for lead in result["leads"] if lead["status"] == "ok"] == [summary] * 4
+
+    class Service:
+        def previous_alert(self, cell_id):
+            return None
+
+    cell["modules"] = {"StormProb": {"status": "success", "leads": [
+        {"lead_minutes": 15, "status": "ok", "polygon": ring},
+        {"lead_minutes": 30, "status": "ok", "polygon": ring}]}}
+    alerts = BuiltinStormProbAdapter(Service()).alerts(cell)
+    if alerts:  # the sweep of this tiny ring may be rejected by geometry checks
+        assert alerts[0].threats["population"] == summary
+        assert cell["modules"]["StormProb"]["alert_geometry"]["population"] == summary

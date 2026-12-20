@@ -10,6 +10,7 @@ Architecture:
     - TTL-based cleanup removes stale alerts (nws.yaml registry_ttl_hours)
 """
 
+import hashlib
 import json
 import tempfile
 import os
@@ -18,6 +19,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Tuple, Optional, Any, Iterable
 from decimal import Decimal
 from util.io import IOManager
+from common.population.grid import summarize as summarize_population
 from .config import registry_ttl_hours, tornado_upgrade_event, tornado_upgrade_rules
 
 io_manager = IOManager("[AlertRegistry]")
@@ -91,6 +93,10 @@ class AlertRegistry:
         self.ids_dir.mkdir(parents=True, exist_ok=True)
         self.ts_dir.mkdir(parents=True, exist_ok=True)
         
+        # {alert_id: (geometry_hash, population summary)}; rasterizing large zone
+        # alerts every loop is wasteful, so reuse while the geometry is unchanged.
+        self._population_cache: Dict[str, Tuple[str, Optional[Dict[str, Any]]]] = {}
+
         self._registry = self._load_registry()
     
     def _load_registry(self) -> Dict[str, Any]:
@@ -151,7 +157,10 @@ class AlertRegistry:
             timestamp_filename = current_time_str.replace(":", "").replace("-", "").replace("T", "-").replace("Z", "") + ".json"
             
         snapshot_path = self.ts_dir / timestamp_filename
-        
+
+        for stale in set(self._population_cache) - set(self._registry["alerts"]):
+            del self._population_cache[stale]
+
         snapshot_data = {
             "timestamp": current_time_str,
             "count": len(self._registry["alerts"]),
@@ -229,8 +238,23 @@ class AlertRegistry:
             "effective": properties.get("effective") or alert_data.get("effective"),
             "expires": properties.get("expires") or alert_data.get("expires"),
             "severity": severity,
-            "geometry": geometry
+            "geometry": geometry,
+            "population": self._population(alert_id, geometry),
         }
+
+    def _population(self, alert_id: str, geometry: Any) -> Optional[Dict[str, Any]]:
+        """Population under the alert geometry, cached per alert while unchanged."""
+        if not geometry:
+            return None
+        digest = hashlib.sha1(
+            json.dumps(geometry, sort_keys=True, cls=DecimalEncoder).encode("utf-8")
+        ).hexdigest()
+        cached = self._population_cache.get(alert_id)
+        if cached and cached[0] == digest:
+            return cached[1]
+        summary = summarize_population(geometry)
+        self._population_cache[alert_id] = (digest, summary)
+        return summary
 
     def _derive_snapshot_alert_name(self, properties: Dict[str, Any]) -> Optional[str]:
         """Normalize official alert labels for snapshot consumers."""
