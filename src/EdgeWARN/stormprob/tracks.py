@@ -162,6 +162,66 @@ def _row_key(epoch: float) -> int:
     return int(round(epoch * 1000.0))
 
 
+def _parse_track_observation(obs: Any, position: int) -> tuple[dict | None, str | None]:
+    """Return a parsed row or the skip reason for one arrival-ordered observation."""
+    if not isinstance(obs, dict):
+        return None, "not-a-mapping"
+    try:
+        moment = _features.parse_analysis_timestamp(obs.get("timestamp"))
+    except ValueError:
+        return None, "bad-timestamp"
+    centroid = obs.get("centroid")
+    try:
+        clat, clon = float(centroid[0]), float(centroid[1])
+    except (TypeError, ValueError, IndexError):
+        return None, "bad-centroid"
+    if not (math.isfinite(clat) and math.isfinite(clon)):
+        return None, "non-finite-centroid"
+    properties = obs.get("properties")
+    if not isinstance(properties, dict):
+        return None, "bad-properties"
+    return {
+        "arrival": position,
+        "timestamp": obs.get("timestamp"),
+        "epoch": _features._to_epoch_seconds(moment),
+        "centroid": [clat, clon],
+        "properties": properties,
+        "parent_ids": list(obs.get("parent_ids") or []),
+        "split_from": obs.get("split_from"),
+        "event_type": obs.get("event_type"),
+        "tracking_mode": obs.get("tracking_mode"),
+    }, None
+
+
+def _deduplicate_track_rows(parsed: list[dict], meta: dict) -> list[dict]:
+    """Order parsed rows chronologically and keep the last arrival per timestamp."""
+    chronological = sorted(parsed, key=lambda row: (row["epoch"], row["arrival"]))
+    if [row["arrival"] for row in chronological] != sorted(row["arrival"] for row in parsed):
+        meta["reordered"] = True
+    by_time: dict[int, dict] = {}
+    for row in chronological:
+        key = _row_key(row["epoch"])
+        if key in by_time:
+            meta["duplicates_replaced"] += 1
+        by_time[key] = row
+    return [by_time[key] for key in sorted(by_time)]
+
+
+def _attach_gap_metadata(rows: list[dict], gap_flag_minutes: float, meta: dict) -> None:
+    for position, row in enumerate(rows):
+        if position == 0:
+            row["dt_minutes"] = 0.0
+            row["gap_minutes"] = 0.0
+            row["post_gap"] = False
+            continue
+        dt_minutes = (row["epoch"] - rows[position - 1]["epoch"]) / 60.0
+        row["dt_minutes"] = dt_minutes
+        row["gap_minutes"] = dt_minutes
+        row["post_gap"] = dt_minutes > gap_flag_minutes
+        if row["post_gap"]:
+            meta["gap_rows"].append(position)
+
+
 def commit_track_rows(
     observations: list[dict],
     *,
@@ -184,74 +244,16 @@ def commit_track_rows(
         "gap_flag_minutes": gap_flag_minutes,
         "gap_rows": [],
     }
-
-    def skip(reason: str) -> None:
-        meta["n_skipped"] += 1
-        meta["skip_reasons"][reason] = meta["skip_reasons"].get(reason, 0) + 1
-
     parsed: list[dict] = []
     for position, obs in enumerate(observations):
-        if not isinstance(obs, dict):
-            skip("not-a-mapping")
+        row, reason = _parse_track_observation(obs, position)
+        if reason is not None:
+            meta["n_skipped"] += 1
+            meta["skip_reasons"][reason] = meta["skip_reasons"].get(reason, 0) + 1
             continue
-        try:
-            moment = _features.parse_analysis_timestamp(obs.get("timestamp"))
-        except ValueError:
-            skip("bad-timestamp")
-            continue
-        centroid = obs.get("centroid")
-        try:
-            clat, clon = float(centroid[0]), float(centroid[1])
-        except (TypeError, ValueError, IndexError):
-            skip("bad-centroid")
-            continue
-        if not (math.isfinite(clat) and math.isfinite(clon)):
-            skip("non-finite-centroid")
-            continue
-        properties = obs.get("properties")
-        if not isinstance(properties, dict):
-            skip("bad-properties")
-            continue
-        epoch = _features._to_epoch_seconds(moment)
-        parsed.append({
-            "arrival": position,
-            "timestamp": obs.get("timestamp"),
-            "epoch": epoch,
-            "centroid": [clat, clon],
-            "properties": properties,
-            "parent_ids": list(obs.get("parent_ids") or []),
-            "split_from": obs.get("split_from"),
-            "event_type": obs.get("event_type"),
-            "tracking_mode": obs.get("tracking_mode"),
-        })
-
-    # Chronological commit; arrival order was nonmonotone when this permutes.
-    chronological = sorted(parsed, key=lambda row: (row["epoch"], row["arrival"]))
-    if [row["arrival"] for row in chronological] != sorted(row["arrival"] for row in parsed):
-        meta["reordered"] = True
-
-    # Duplicate timestamps: last arrival wins (history-manager refresh rule).
-    by_time: dict[int, dict] = {}
-    for row in chronological:
-        key = _row_key(row["epoch"])
-        if key in by_time:
-            meta["duplicates_replaced"] += 1
-        by_time[key] = row
-    rows = [by_time[key] for key in sorted(by_time)]
-
-    for position, row in enumerate(rows):
-        if position == 0:
-            row["dt_minutes"] = 0.0
-            row["gap_minutes"] = 0.0
-            row["post_gap"] = False
-        else:
-            dt_minutes = (row["epoch"] - rows[position - 1]["epoch"]) / 60.0
-            row["dt_minutes"] = dt_minutes
-            row["gap_minutes"] = dt_minutes
-            row["post_gap"] = dt_minutes > gap_flag_minutes
-            if row["post_gap"]:
-                meta["gap_rows"].append(position)
-
+        parsed.append(row)
+    rows = _deduplicate_track_rows(parsed, meta)
+    _attach_gap_metadata(rows, gap_flag_minutes, meta)
     meta["n_committed"] = len(rows)
     return {"rows": rows, "meta": meta}
 

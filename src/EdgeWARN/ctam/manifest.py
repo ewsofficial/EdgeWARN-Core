@@ -767,6 +767,12 @@ def validate_write_pointer(
     the retired Phase 0 findings, section 10
     (``git show 93bbcc0e^:plans/modular-ctam-phase0-findings.md``).
     """
+    segments = _decode_write_segments(resource, pointer)
+    _validate_write_ownership(resource, pointer, segments, module_id=module_id, name=name)
+    return tuple(segments)
+
+
+def _decode_write_segments(resource: str, pointer: str) -> list[str]:
     prefix = POINTER_PREFIXES[resource]
     if not pointer.startswith(prefix + "/"):
         raise ManifestError(
@@ -775,7 +781,6 @@ def validate_write_pointer(
             f"one '*' for the entry"
         )
     remainder = pointer[len(prefix):]
-
     raw_segments = remainder.split("/")[1:]
     segments: list[str] = []
     for position, raw_segment in enumerate(raw_segments):
@@ -791,7 +796,12 @@ def validate_write_pointer(
                     f"control character; remove it"
                 )
         segments.append(_unescape_pointer_segment(pointer, raw_segment))
+    return segments
 
+
+def _validate_write_ownership(
+    resource: str, pointer: str, segments: list[str], *, module_id: str, name: str
+) -> None:
     container = segments[0]
     if container not in OWNED_CONTAINERS:
         raise ManifestError(
@@ -806,7 +816,6 @@ def validate_write_pointer(
             f"itself; name a key inside it, because a module must not be able to "
             f"replace or clear a container shared with other modules"
         )
-
     owned = segments[1]
     if owned in RESERVED_OUTPUT_KEYS:
         raise ManifestError(
@@ -821,15 +830,13 @@ def validate_write_pointer(
                 f"its 'id'). A '..' or any other segment here is a literal key "
                 f"name, not a parent reference, so it is simply not the owner's key."
             )
-    else:
-        if owned != module_id and not owned.startswith(f"{module_id}_"):
-            raise ManifestError(
-                f"json_pointer {pointer!r} names {owned!r} under 'properties', but "
-                f"a flat scalar must be exactly {module_id!r} or start with "
-                f"'{module_id}_'. A '..' or any other segment here is a literal key "
-                f"name, not a parent reference, so it is simply not the owner's key."
-            )
-    return tuple(segments)
+    elif owned != module_id and not owned.startswith(f"{module_id}_"):
+        raise ManifestError(
+            f"json_pointer {pointer!r} names {owned!r} under 'properties', but "
+            f"a flat scalar must be exactly {module_id!r} or start with "
+            f"'{module_id}_'. A '..' or any other segment here is a literal key "
+            f"name, not a parent reference, so it is simply not the owner's key."
+        )
 
 
 def _unescape_pointer_segment(pointer: str, segment: str) -> str:
