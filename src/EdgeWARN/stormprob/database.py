@@ -39,6 +39,65 @@ _PROJECTION_INDEX_SQL = """
         ON cycles(state,projection_state,cycle_id,committed_at);
 """
 
+_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS cycles (
+        cycle_id TEXT PRIMARY KEY, analysis_time TEXT NOT NULL,
+        source_manifest_json TEXT NOT NULL, state TEXT NOT NULL,
+        projection_hash TEXT, projection_json TEXT, projection_path TEXT,
+        projection_state TEXT NOT NULL DEFAULT 'none',
+        committed_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cell_observations (
+        cell_id TEXT NOT NULL, analysis_time TEXT NOT NULL,
+        feature_schema_version TEXT NOT NULL, cycle_id TEXT NOT NULL,
+        lineage_json TEXT NOT NULL, centroid_json TEXT NOT NULL,
+        polygon_json TEXT NOT NULL, geometry_status TEXT NOT NULL,
+        inference_ready INTEGER NOT NULL, reasons_json TEXT NOT NULL,
+        legacy_projection_json TEXT NOT NULL,
+        PRIMARY KEY(cell_id,analysis_time,feature_schema_version),
+        FOREIGN KEY(cycle_id) REFERENCES cycles(cycle_id)
+    );
+    CREATE INDEX IF NOT EXISTS observation_history
+        ON cell_observations(cell_id,analysis_time DESC);
+    CREATE TABLE IF NOT EXISTS feature_values (
+        cell_id TEXT NOT NULL, analysis_time TEXT NOT NULL,
+        feature_schema_version TEXT NOT NULL, order_checksum TEXT NOT NULL,
+        values_f32 BLOB NOT NULL, raw_values_json TEXT NOT NULL,
+        units_json TEXT NOT NULL, quality_json TEXT NOT NULL,
+        source_times_json TEXT NOT NULL,
+        PRIMARY KEY(cell_id,analysis_time,feature_schema_version),
+        FOREIGN KEY(cell_id,analysis_time,feature_schema_version)
+            REFERENCES cell_observations(cell_id,analysis_time,feature_schema_version)
+            ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS radial_profiles (
+        cell_id TEXT NOT NULL, analysis_time TEXT NOT NULL,
+        feature_schema_version TEXT NOT NULL, radii_f32 BLOB NOT NULL,
+        log_area REAL, area_km2 REAL NOT NULL,
+        PRIMARY KEY(cell_id,analysis_time,feature_schema_version),
+        FOREIGN KEY(cell_id,analysis_time,feature_schema_version)
+            REFERENCES cell_observations(cell_id,analysis_time,feature_schema_version)
+            ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS forecasts (
+        cell_id TEXT NOT NULL, analysis_time TEXT NOT NULL,
+        lead_minutes INTEGER NOT NULL, model_version TEXT NOT NULL,
+        radial_checkpoint_id TEXT, motion_checkpoint_id TEXT,
+        cycle_id TEXT NOT NULL, status TEXT NOT NULL, reason TEXT,
+        east_km REAL, north_km REAL, centroid_json TEXT,
+        polygon_json TEXT, probability_threshold REAL,
+        metadata_json TEXT NOT NULL,
+        PRIMARY KEY(cell_id,analysis_time,lead_minutes,model_version),
+        FOREIGN KEY(cycle_id) REFERENCES cycles(cycle_id),
+        CHECK(lead_minutes IN (15,30,45,60))
+    );
+    CREATE TABLE IF NOT EXISTS legacy_sources (
+        path TEXT PRIMARY KEY, sha256 TEXT NOT NULL,
+        entry_count INTEGER NOT NULL, imported_count INTEGER NOT NULL,
+        imported_at TEXT NOT NULL
+    );
+"""
+
 logger = logging.getLogger(__name__)
 
 
@@ -174,7 +233,7 @@ def clean_public_projection(value: Any) -> Any:
     return value
 
 
-def _time(value: Any) -> str:
+def normalize_time(value: Any) -> str:
     if isinstance(value, datetime):
         moment = value
     else:
@@ -202,7 +261,7 @@ def _unpack(data: bytes, count: int) -> list[float]:
 def _forecast_key(forecast: dict) -> tuple[str, str, str, int]:
     return (
         str(forecast["cell_id"]),
-        _time(forecast["analysis_time"]),
+        normalize_time(forecast["analysis_time"]),
         str(forecast["model_version"]),
         int(forecast["lead_minutes"]),
     )
@@ -231,6 +290,51 @@ def _normalize_forecasts(forecasts: list[dict]) -> list[dict]:
             *key,
         )
     return list(unique.values())
+
+
+def _scrub_cycle_projections(db: sqlite3.Connection, inactive_ids: set[str]) -> int:
+    """Remove pruned cell ids from saved cycle projections."""
+    projections_removed = 0
+    # Scrub every saved cycle projection, including older replayed snapshots
+    # whose observation row was later upserted elsewhere. Text with no "id"
+    # value spelled like a pruned id cannot hold a pruned cell, so it is not
+    # parsed.
+    needles = _projection_needles(inactive_ids)
+    last_cycle_id = None
+    while True:
+        if last_cycle_id is None:
+            rows = db.execute("""SELECT cycle_id,projection_json FROM cycles
+                WHERE projection_json IS NOT NULL ORDER BY cycle_id LIMIT 100""").fetchall()
+        else:
+            rows = db.execute("""SELECT cycle_id,projection_json FROM cycles
+                WHERE projection_json IS NOT NULL AND cycle_id > ?
+                ORDER BY cycle_id LIMIT 100""", (last_cycle_id,)).fetchall()
+        if not rows:
+            break
+        last_cycle_id = rows[-1]["cycle_id"]
+        for row in rows:
+            text = row["projection_json"]
+            if not _may_hold_ids(text, needles):
+                continue
+            try:
+                projection = fastjson.loads(text)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(projection, list):
+                continue
+            retained = [
+                cell for cell in projection
+                if not isinstance(cell, dict)
+                or str(cell.get("id")) not in inactive_ids
+            ]
+            if len(retained) == len(projection):
+                continue
+            db.execute(
+                "UPDATE cycles SET projection_json=?,projection_hash=NULL WHERE cycle_id=?",
+                (_json(retained), row["cycle_id"]),
+            )
+            projections_removed += 1
+    return projections_removed
 
 
 class StormProbRepository:
@@ -280,64 +384,7 @@ class StormProbRepository:
             db.executescript(_PROJECTION_INDEX_SQL)
             db.commit()
             return
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS cycles (
-                cycle_id TEXT PRIMARY KEY, analysis_time TEXT NOT NULL,
-                source_manifest_json TEXT NOT NULL, state TEXT NOT NULL,
-                projection_hash TEXT, projection_json TEXT, projection_path TEXT,
-                projection_state TEXT NOT NULL DEFAULT 'none',
-                committed_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS cell_observations (
-                cell_id TEXT NOT NULL, analysis_time TEXT NOT NULL,
-                feature_schema_version TEXT NOT NULL, cycle_id TEXT NOT NULL,
-                lineage_json TEXT NOT NULL, centroid_json TEXT NOT NULL,
-                polygon_json TEXT NOT NULL, geometry_status TEXT NOT NULL,
-                inference_ready INTEGER NOT NULL, reasons_json TEXT NOT NULL,
-                legacy_projection_json TEXT NOT NULL,
-                PRIMARY KEY(cell_id,analysis_time,feature_schema_version),
-                FOREIGN KEY(cycle_id) REFERENCES cycles(cycle_id)
-            );
-            CREATE INDEX IF NOT EXISTS observation_history
-                ON cell_observations(cell_id,analysis_time DESC);
-            CREATE TABLE IF NOT EXISTS feature_values (
-                cell_id TEXT NOT NULL, analysis_time TEXT NOT NULL,
-                feature_schema_version TEXT NOT NULL, order_checksum TEXT NOT NULL,
-                values_f32 BLOB NOT NULL, raw_values_json TEXT NOT NULL,
-                units_json TEXT NOT NULL, quality_json TEXT NOT NULL,
-                source_times_json TEXT NOT NULL,
-                PRIMARY KEY(cell_id,analysis_time,feature_schema_version),
-                FOREIGN KEY(cell_id,analysis_time,feature_schema_version)
-                    REFERENCES cell_observations(cell_id,analysis_time,feature_schema_version)
-                    ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS radial_profiles (
-                cell_id TEXT NOT NULL, analysis_time TEXT NOT NULL,
-                feature_schema_version TEXT NOT NULL, radii_f32 BLOB NOT NULL,
-                log_area REAL, area_km2 REAL NOT NULL,
-                PRIMARY KEY(cell_id,analysis_time,feature_schema_version),
-                FOREIGN KEY(cell_id,analysis_time,feature_schema_version)
-                    REFERENCES cell_observations(cell_id,analysis_time,feature_schema_version)
-                    ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS forecasts (
-                cell_id TEXT NOT NULL, analysis_time TEXT NOT NULL,
-                lead_minutes INTEGER NOT NULL, model_version TEXT NOT NULL,
-                radial_checkpoint_id TEXT, motion_checkpoint_id TEXT,
-                cycle_id TEXT NOT NULL, status TEXT NOT NULL, reason TEXT,
-                east_km REAL, north_km REAL, centroid_json TEXT,
-                polygon_json TEXT, probability_threshold REAL,
-                metadata_json TEXT NOT NULL,
-                PRIMARY KEY(cell_id,analysis_time,lead_minutes,model_version),
-                FOREIGN KEY(cycle_id) REFERENCES cycles(cycle_id),
-                CHECK(lead_minutes IN (15,30,45,60))
-            );
-            CREATE TABLE IF NOT EXISTS legacy_sources (
-                path TEXT PRIMARY KEY, sha256 TEXT NOT NULL,
-                entry_count INTEGER NOT NULL, imported_count INTEGER NOT NULL,
-                imported_at TEXT NOT NULL
-            );
-        """)
+        db.executescript(_SCHEMA_SQL)
         db.executescript(_PROJECTION_INDEX_SQL)
         db.execute(f"PRAGMA user_version={DB_VERSION}")
         db.commit()
@@ -360,7 +407,7 @@ class StormProbRepository:
         Freed pages are returned to the filesystem with ``VACUUM`` so stale
         cells do not keep growing the database file on disk.
         """
-        cutoff = _time(before_analysis_time)
+        cutoff = normalize_time(before_analysis_time)
         inactive_cells = """SELECT cell_id FROM cell_observations
             GROUP BY cell_id HAVING MAX(analysis_time) < ?"""
         with self.writer() as db:
@@ -370,45 +417,7 @@ class StormProbRepository:
             }
             projections_removed = 0
             if inactive_ids:
-                # Scrub every saved cycle projection, including older replayed
-                # snapshots whose observation row was later upserted elsewhere.
-                # Text with no "id" value spelled like a pruned id cannot
-                # hold a pruned cell, so it is not parsed.
-                needles = _projection_needles(inactive_ids)
-                last_cycle_id = None
-                while True:
-                    if last_cycle_id is None:
-                        rows = db.execute("""SELECT cycle_id,projection_json FROM cycles
-                            WHERE projection_json IS NOT NULL ORDER BY cycle_id LIMIT 100""").fetchall()
-                    else:
-                        rows = db.execute("""SELECT cycle_id,projection_json FROM cycles
-                            WHERE projection_json IS NOT NULL AND cycle_id > ?
-                            ORDER BY cycle_id LIMIT 100""", (last_cycle_id,)).fetchall()
-                    if not rows:
-                        break
-                    last_cycle_id = rows[-1]["cycle_id"]
-                    for row in rows:
-                        text = row["projection_json"]
-                        if not _may_hold_ids(text, needles):
-                            continue
-                        try:
-                            projection = fastjson.loads(text)
-                        except (TypeError, ValueError):
-                            continue
-                        if not isinstance(projection, list):
-                            continue
-                        retained = [
-                            cell for cell in projection
-                            if not isinstance(cell, dict)
-                            or str(cell.get("id")) not in inactive_ids
-                        ]
-                        if len(retained) == len(projection):
-                            continue
-                        db.execute(
-                            "UPDATE cycles SET projection_json=?,projection_hash=NULL WHERE cycle_id=?",
-                            (_json(retained), row["cycle_id"]),
-                        )
-                        projections_removed += 1
+                projections_removed = _scrub_cycle_projections(db, inactive_ids)
 
             forecast_cursor = db.execute(
                 f"DELETE FROM forecasts WHERE cell_id IN ({inactive_cells})", (cutoff,)
@@ -447,6 +456,73 @@ class StormProbRepository:
         finally:
             db.close()
 
+    @staticmethod
+    def _upsert_cycle_row(db: sqlite3.Connection, cycle_id: str, moment: str,
+                         source_manifest: Any, projection_hash: str | None,
+                         projection_cells: list[dict] | None,
+                         projection_path: Path | str | None, now: str) -> None:
+        db.execute("""INSERT INTO cycles VALUES(?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(cycle_id) DO UPDATE SET analysis_time=excluded.analysis_time,
+            source_manifest_json=excluded.source_manifest_json,state=excluded.state,
+            projection_hash=excluded.projection_hash,projection_json=excluded.projection_json,
+            projection_path=excluded.projection_path,
+            projection_state=excluded.projection_state,
+            committed_at=excluded.committed_at""",
+            (cycle_id, moment, _json(source_manifest), "inputs-committed",
+             projection_hash,
+             _json(clean_projection(projection_cells)) if projection_cells is not None else None,
+             str(projection_path) if projection_path is not None else None,
+             "pending" if projection_path is not None else "none", now))
+
+    def _commit_cell_rows(self, db: sqlite3.Connection, cycle_id: str, cells: list[dict],
+                          *, forecast_policy: str, write_pending_forecasts: bool) -> int:
+        count = 0
+        for cell in cells:
+            if not isinstance(cell, dict) or cell.get("id") is None or not cell.get("timestamp"):
+                continue
+            record = (cell.get("stormprob") or {}).get("observation")
+            if not isinstance(record, dict):
+                record = build_observation_record(cell, analysis_time=cell["timestamp"])
+            if forecast_policy == "invalidate":
+                db.execute("""DELETE FROM forecasts WHERE cell_id=? AND analysis_time=?
+                    AND model_version<>?""", (str(cell["id"]), normalize_time(record["analysis_time"]),
+                                             PENDING_MODEL_VERSION))
+            self._upsert_observation(db, cell, record, cycle_id,
+                                     write_pending_forecasts=write_pending_forecasts)
+            count += 1
+        return count
+
+    @staticmethod
+    def _validated_forecasts(cells: list[dict], forecasts: list[dict]) -> list[dict]:
+        """Normalize forecasts and verify each belongs to a complete lead group."""
+        forecasts = _normalize_forecasts(forecasts)
+        expected = {(str(cell["id"]), normalize_time(cell["timestamp"])) for cell in cells
+                    if isinstance(cell, dict) and cell.get("id") is not None
+                    and cell.get("timestamp")}
+        groups: dict[tuple[str, str, str], set[int]] = {}
+        for forecast in forecasts:
+            forecast_key = _forecast_key(forecast)
+            key = forecast_key[:2]
+            if key not in expected:
+                raise ValueError(
+                    "forecast does not belong to committed cycle: "
+                    f"cell_id={key[0]!r}, analysis_time={key[1]!r}"
+                )
+            group = forecast_key[:3]
+            leads = groups.setdefault(group, set())
+            leads.add(forecast_key[3])
+        for group, leads in groups.items():
+            missing = sorted(set(LEADS) - leads)
+            unexpected = sorted(leads - set(LEADS))
+            if missing or unexpected:
+                raise ValueError(
+                    "incomplete model forecast group "
+                    f"cell_id={group[0]!r}, analysis_time={group[1]!r}, "
+                    f"model_version={group[2]!r}; missing_leads={missing}; "
+                    f"unexpected_leads={unexpected}"
+                )
+        return forecasts
+
     def commit_cycle(self, cycle_id: str, analysis_time: Any, cells: list[dict],
                      source_manifest: Any = None, projection_hash: str | None = None,
                      projection_cells: list[dict] | None = None,
@@ -457,62 +533,17 @@ class StormProbRepository:
         """Atomically upsert one cycle and all its current input/status rows."""
         if forecast_policy not in ("invalidate", "preserve"):
             raise ValueError("forecast_policy must be invalidate or preserve")
-        moment = _time(analysis_time)
+        moment = normalize_time(analysis_time)
         now = datetime.now(timezone.utc).isoformat()
         with self.writer() as db:
-            db.execute("""INSERT INTO cycles VALUES(?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(cycle_id) DO UPDATE SET analysis_time=excluded.analysis_time,
-                source_manifest_json=excluded.source_manifest_json,state=excluded.state,
-                projection_hash=excluded.projection_hash,projection_json=excluded.projection_json,
-                projection_path=excluded.projection_path,
-                projection_state=excluded.projection_state,
-                committed_at=excluded.committed_at""",
-                (str(cycle_id), moment, _json(source_manifest), "inputs-committed",
-                 projection_hash, _json(clean_projection(projection_cells)) if projection_cells is not None else None,
-                 str(projection_path) if projection_path is not None else None,
-                 "pending" if projection_path is not None else "none", now))
-            count = 0
-            for cell in cells:
-                if not isinstance(cell, dict) or cell.get("id") is None or not cell.get("timestamp"):
-                    continue
-                record = (cell.get("stormprob") or {}).get("observation")
-                if not isinstance(record, dict):
-                    record = build_observation_record(cell, analysis_time=cell["timestamp"])
-                if forecast_policy == "invalidate":
-                    db.execute("""DELETE FROM forecasts WHERE cell_id=? AND analysis_time=?
-                        AND model_version<>?""", (str(cell["id"]), _time(record["analysis_time"]),
-                                                 PENDING_MODEL_VERSION))
-                self._upsert_observation(db, cell, record, str(cycle_id),
-                                         write_pending_forecasts=write_pending_forecasts)
-                count += 1
+            self._upsert_cycle_row(
+                db, str(cycle_id), moment, source_manifest, projection_hash,
+                projection_cells, projection_path, now)
+            count = self._commit_cell_rows(
+                db, str(cycle_id), cells, forecast_policy=forecast_policy,
+                write_pending_forecasts=write_pending_forecasts)
             if forecasts:
-                forecasts = _normalize_forecasts(forecasts)
-                expected = {(str(cell["id"]), _time(cell["timestamp"])) for cell in cells
-                            if isinstance(cell, dict) and cell.get("id") is not None
-                            and cell.get("timestamp")}
-                groups: dict[tuple[str, str, str], set[int]] = {}
-                for forecast in forecasts:
-                    forecast_key = _forecast_key(forecast)
-                    key = forecast_key[:2]
-                    if key not in expected:
-                        raise ValueError(
-                            "forecast does not belong to committed cycle: "
-                            f"cell_id={key[0]!r}, analysis_time={key[1]!r}"
-                        )
-                    group = forecast_key[:3]
-                    leads = groups.setdefault(group, set())
-                    leads.add(forecast_key[3])
-                for group, leads in groups.items():
-                    missing = sorted(set(LEADS) - leads)
-                    unexpected = sorted(leads - set(LEADS))
-                    if missing or unexpected:
-                        raise ValueError(
-                            "incomplete model forecast group "
-                            f"cell_id={group[0]!r}, analysis_time={group[1]!r}, "
-                            f"model_version={group[2]!r}; missing_leads={missing}; "
-                            f"unexpected_leads={unexpected}"
-                        )
-                for forecast in forecasts:
+                for forecast in self._validated_forecasts(cells, forecasts):
                     self._upsert_forecast(db, str(cycle_id), forecast)
             return count
 
@@ -548,7 +579,7 @@ class StormProbRepository:
             centroid_json=excluded.centroid_json,polygon_json=excluded.polygon_json,
             probability_threshold=excluded.probability_threshold,
             metadata_json=excluded.metadata_json""",
-            (str(forecast["cell_id"]), _time(forecast["analysis_time"]), lead, model,
+            (str(forecast["cell_id"]), normalize_time(forecast["analysis_time"]), lead, model,
              forecast.get("radial_checkpoint_id"), forecast.get("motion_checkpoint_id"),
              cycle_id, status, forecast.get("reason"), east, north,
              _json(forecast.get("predicted_centroid")), _json(forecast.get("polygon")),
@@ -558,7 +589,7 @@ class StormProbRepository:
     def _upsert_observation(db: sqlite3.Connection, cell: dict, record: dict, cycle_id: str,
                             *, write_pending_forecasts: bool = True) -> None:
         cell_id = str(cell["id"])
-        moment = _time(record["analysis_time"])
+        moment = normalize_time(record["analysis_time"])
         schema = record["schema_version"]
         values = _finite_vector(record["current_features_raw"], N_CURRENT)
         radii = _finite_vector(record["radial_profile"], N_RAYS)
@@ -619,7 +650,7 @@ class StormProbRepository:
             "AND o.analysis_time <= ?" if through is not None else "")
         params = [str(cell_id), SCHEMA_VERSION]
         if before is not None or through is not None:
-            params.append(_time(before if before is not None else through))
+            params.append(normalize_time(before if before is not None else through))
         params.append(limit)
         with self.reader() as db:
             rows = db.execute(f"""SELECT o.*,f.*,r.radii_f32,r.log_area,r.area_km2
@@ -716,8 +747,8 @@ class StormProbRepository:
             "AND o.analysis_time <= ?" if through is not None else "")
         params: list[Any] = [str(cell_id)]
         if before is not None or through is not None:
-            params.append(_time(before if before is not None else through))
-        params.append(limit if limit is not None else 1000000)
+            params.append(normalize_time(before if before is not None else through))
+        params.append(limit if limit is not None else FULL_HISTORY_LIMIT)
         with self.reader() as db:
             rows = db.execute(f"""SELECT o.legacy_projection_json FROM cell_observations o
                 JOIN cycles c ON c.cycle_id=o.cycle_id
@@ -742,7 +773,7 @@ class StormProbRepository:
                     ORDER BY o.cell_id,o.analysis_time DESC""", batch)
                 for row in rows:
                     history = histories[row["cell_id"]]
-                    if len(history) < 1000000:  # Match legacy_history's default limit.
+                    if len(history) < FULL_HISTORY_LIMIT:  # Match legacy_history's default limit.
                         history.append(fastjson.loads(row["legacy_projection_json"]))
         for history in histories.values():
             history.reverse()
@@ -753,7 +784,7 @@ class StormProbRepository:
             row = db.execute("""SELECT cycle_id,projection_json FROM cycles WHERE analysis_time < ?
                 AND state='inputs-committed' AND projection_state='published'
                 ORDER BY analysis_time DESC LIMIT 1""",
-                (_time(analysis_time),)).fetchone()
+                (normalize_time(analysis_time),)).fetchone()
             if row is None:
                 return []
             if row["projection_json"] is not None:
@@ -795,6 +826,43 @@ class StormProbRepository:
                for row in cells if (cell_dir / f"{row['cell_id']}.json").exists()}
         return sorted(set(timestamps)), ids
 
+    @staticmethod
+    def _write_recovered_snapshot(target: Path, cycle_id: str, cells: list,
+                                  saver) -> bool:
+        """Write the snapshot only when the existing file is absent or differs."""
+        from util.atomic import atomic_write_json
+
+        if target.exists():
+            try:
+                existing = json.loads(target.read_text(encoding="utf-8"))
+                if (isinstance(existing, dict)
+                        and existing.get("latest_timestamp") == cycle_id
+                        and existing.get("features") == cells):
+                    return False
+            except (OSError, ValueError, UnicodeError):
+                pass
+        atomic_write_json(target, saver.create_json_structure(cycle_id, cells))
+        return True
+
+    @staticmethod
+    def _write_missing_history(target: Path, expected: list[dict]) -> bool:
+        """Repair a history file unless it is invalid or already correct."""
+        from util.atomic import atomic_write_json
+
+        if target.exists():
+            try:
+                existing = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeError):
+                # Invalid preexisting history is intentionally preserved by
+                # normal publication and must stay untouched on recovery.
+                return False
+            if not isinstance(existing, list) or existing == expected:
+                return False
+        if not expected:
+            return False
+        atomic_write_json(target, expected)
+        return True
+
     def recover_projections(self) -> list[Path]:
         """Republish missing compatibility files from committed cycle rows.
 
@@ -805,7 +873,6 @@ class StormProbRepository:
             return []
         from EdgeWARN.ctam.publication import CTAMPublicationCoordinator
         from EdgeWARN.process.detect.tools.save import CellDataSaver
-        from util.atomic import atomic_write_json
 
         journal = self.path.parent.parent / "ctam" / "transactions"
         recovered_journals = CTAMPublicationCoordinator(journal).recover()
@@ -824,17 +891,7 @@ class StormProbRepository:
             if not target.resolve().is_relative_to(stormcell_dir.resolve()):
                 raise ValueError(f"projection path escapes runtime stormcell directory: {target}")
             cells = json.loads(row["projection_json"])
-            valid_snapshot = False
-            if target.exists():
-                try:
-                    existing = json.loads(target.read_text(encoding="utf-8"))
-                    valid_snapshot = (isinstance(existing, dict)
-                                      and existing.get("latest_timestamp") == row["cycle_id"]
-                                      and existing.get("features") == cells)
-                except (OSError, ValueError, UnicodeError):
-                    pass
-            if not valid_snapshot:
-                atomic_write_json(target, saver.create_json_structure(row["cycle_id"], cells))
+            if self._write_recovered_snapshot(target, row["cycle_id"], cells, saver):
                 restored.append(target)
             for cell in cells:
                 if isinstance(cell, dict) and cell.get("id") is not None and cell.get("timestamp"):
@@ -843,20 +900,7 @@ class StormProbRepository:
             target = cell_dir / f"{cell_id}.json"
             if not target.resolve().is_relative_to(cell_dir.resolve()):
                 raise ValueError(f"cell history path escapes runtime cell directory: {target}")
-            expected = self.legacy_history(cell_id)
-            if target.exists():
-                try:
-                    existing = json.loads(target.read_text(encoding="utf-8"))
-                except (OSError, ValueError, UnicodeError):
-                    # Invalid preexisting history is intentionally preserved by
-                    # normal publication and must stay untouched on recovery.
-                    continue
-                if not isinstance(existing, list):
-                    continue
-                if existing == expected:
-                    continue
-            if expected:
-                atomic_write_json(target, expected)
+            if self._write_missing_history(target, self.legacy_history(cell_id)):
                 restored.append(target)
         return restored
 
@@ -905,7 +949,7 @@ class StormProbRepository:
             cycle_id = "legacy:" + digest
             fallback_time = valid[0].get("timestamp") if valid else "1970-01-01T00:00:00Z"
             db.execute("INSERT INTO cycles VALUES(?,?,?,?,?,?,?,?,?)",
-                       (cycle_id, _time(fallback_time), _json({"legacy_path": str(path), "sha256": digest}),
+                       (cycle_id, normalize_time(fallback_time), _json({"legacy_path": str(path), "sha256": digest}),
                         "legacy-imported", None, None, None, "none",
                         datetime.now(timezone.utc).isoformat()))
             imported = 0
@@ -924,4 +968,5 @@ class StormProbRepository:
 
 
 __all__ = ["StormProbRepository", "database_path", "stormprob_fields_dir", "field_path",
-           "LEADS", "PENDING_MODEL_VERSION", "clean_projection", "clean_public_projection"]
+           "LEADS", "PENDING_MODEL_VERSION", "normalize_time", "clean_projection",
+           "clean_public_projection"]

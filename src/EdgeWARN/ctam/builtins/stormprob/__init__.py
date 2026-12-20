@@ -18,7 +18,7 @@ import numpy as np
 from EdgeWARN.alerts import AlertManager
 from EdgeWARN.alerts.schema import AlertPayload
 from EdgeWARN.stormprob import MODEL_VERSION, assets, field, onnx_runtime, postprocess
-from EdgeWARN.stormprob.database import FULL_HISTORY_LIMIT, LEADS, StormProbRepository, _time
+from EdgeWARN.stormprob.database import FULL_HISTORY_LIMIT, LEADS, StormProbRepository, normalize_time
 from EdgeWARN.stormprob.envelope import geojson_to_alert_ring, swept_envelope_0_30
 from EdgeWARN.stormprob.features import (
     HISTORY_STEPS,
@@ -68,7 +68,7 @@ class _CycleHistoryRepository:
 
     @staticmethod
     def _key(cell_id: Any, through: Any | None) -> tuple[str, str | None]:
-        return (str(cell_id), None if through is None else _time(through))
+        return (str(cell_id), None if through is None else normalize_time(through))
 
     def _track(self, cell_id: Any, through: Any | None) -> list[dict]:
         key = self._key(cell_id, through)

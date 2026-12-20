@@ -11,7 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .database import StormProbRepository, _time
+from .database import StormProbRepository, normalize_time
 
 
 def source_files(base_dir: Path) -> list[Path]:
@@ -36,7 +36,7 @@ def inspect_file(path: Path) -> dict:
         timestamp = item.get("timestamp") or (item.get("properties") or {}).get("timestamp")
         if timestamp is None:
             continue
-        _time(timestamp)
+        normalize_time(timestamp)
         count += 1
     if count != len(entries):
         raise ValueError(f"{path}: {len(entries) - count} entries lack identity/timestamp")
