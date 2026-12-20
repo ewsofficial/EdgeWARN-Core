@@ -15,7 +15,7 @@ from common.ingest.mrms.registry import build_registry
 from EdgeWARN.stormprob import features
 
 from . import discovery
-from .manifest import ManifestError, _catalog_products, parse_selector
+from .manifest import ManifestError, parse_selector, product_catalog
 
 
 class PreflightError(RuntimeError):
@@ -88,6 +88,64 @@ def _enabled_mrms(config_dir: str | Path | None, base_dir: str | Path) -> frozen
     return configured
 
 
+def _requirement_block_errors(
+    path: Path, index: int, block, enabled: frozenset[str],
+    retention: dict[str, tuple[float, int | None]], config_dir: str | Path | None,
+) -> list[str]:
+    """Validate one ``[[requires]]`` block, returning every operator message."""
+    if not isinstance(block, dict) or "selector" not in block:
+        return [f"{path}: requires[{index}] must declare a selector"]
+    try:
+        selector = parse_selector(block["selector"])
+    except ManifestError as exc:
+        return [f"{path}: {exc}"]
+    required = block.get("required", True)
+    if not isinstance(required, bool):
+        return [f"{path}: requires[{index}].required must be a boolean"]
+    if selector.kind != "input":
+        return []
+    if selector.family == "mrms":
+        try:
+            parse_product_id(f"MRMS_{selector.product}")
+        except ValueError as exc:
+            return [f"{path}: invalid MRMS selector {selector.raw}: {exc}"]
+    if selector.family == "mrms" and selector.product not in enabled:
+        if not required:
+            return []
+        near = difflib.get_close_matches(selector.product, sorted(enabled), n=3)
+        module_name = path.parent.name
+        return [
+            f"CTAM module {module_name} requires {selector.product}, "
+            f"but MRMS_{selector.product} is not enabled. Manifest: {path}. "
+            f"Config: {Path(config_dir or 'config') / 'ingest.yaml'}. "
+            f"Add MRMS_{selector.product} to mrms.products or disable the module"
+            + (f". Nearby enabled IDs: {', '.join(near)}" if near else "")
+        ]
+    errors: list[str] = []
+    if selector.family != "mrms":
+        known = product_catalog(selector.family)
+        if known and selector.product not in known:
+            errors.append(
+                f"{path}: selector {selector.raw} names unknown "
+                f"{selector.family} product {selector.product}"
+            )
+    if selector.role == "previous" and required:
+        age_limit, count_limit = retention[selector.family]
+        if count_limit is not None and count_limit < 2:
+            errors.append(
+                f"{path}: {selector.raw} requires previous input but local "
+                f"retention keeps only {count_limit} file(s)"
+            )
+        max_age = block.get("max_age_seconds")
+        if (isinstance(max_age, (int, float)) and not isinstance(max_age, bool)
+                and max_age > age_limit):
+            errors.append(
+                f"{path}: {selector.raw} needs {max_age:g}s history but "
+                f"local retention keeps only {age_limit:g}s"
+            )
+    return errors
+
+
 def _raw_declaration_errors(
     root: Path, enabled: frozenset[str], retention: dict[str, tuple[float, int | None]],
     config_dir: str | Path | None,
@@ -97,7 +155,7 @@ def _raw_declaration_errors(
         return []
     if not root.is_dir():
         raise PreflightError(f"CTAM module root {root} is not a directory")
-    errors = []
+    errors: list[str] = []
     resolved_root = root.resolve()
     for path in sorted(root.glob("*/module.toml")):
         if path.parent.name.startswith((".", "_")):
@@ -127,58 +185,8 @@ def _raw_declaration_errors(
             errors.append(f"{path}: requires must be an array or [[requires]] tables")
             continue
         for index, block in enumerate(blocks):
-            if not isinstance(block, dict) or "selector" not in block:
-                errors.append(f"{path}: requires[{index}] must declare a selector")
-                continue
-            try:
-                selector = parse_selector(block["selector"])
-            except ManifestError as exc:
-                errors.append(f"{path}: {exc}")
-                continue
-            required = block.get("required", True)
-            if not isinstance(required, bool):
-                errors.append(f"{path}: requires[{index}].required must be a boolean")
-                continue
-            if selector.kind != "input":
-                continue
-            if selector.family == "mrms":
-                try:
-                    parse_product_id(f"MRMS_{selector.product}")
-                except ValueError as exc:
-                    errors.append(f"{path}: invalid MRMS selector {selector.raw}: {exc}")
-                    continue
-            if selector.family == "mrms" and selector.product not in enabled:
-                if required:
-                    near = difflib.get_close_matches(selector.product, sorted(enabled), n=3)
-                    errors.append(
-                        f"CTAM module {raw.get('id', path.parent.name)} requires {selector.product}, "
-                        f"but MRMS_{selector.product} is not enabled. Manifest: {path}. "
-                        f"Config: {Path(config_dir or 'config') / 'ingest.yaml'}. "
-                        f"Add MRMS_{selector.product} to mrms.products or disable the module"
-                        + (f". Nearby enabled IDs: {', '.join(near)}" if near else "")
-                    )
-                continue
-            if selector.family != "mrms":
-                known = _catalog_products(selector.family)
-                if known and selector.product not in known:
-                    errors.append(
-                        f"{path}: selector {selector.raw} names unknown "
-                        f"{selector.family} product {selector.product}"
-                    )
-            if selector.role == "previous" and required:
-                age_limit, count_limit = retention[selector.family]
-                if count_limit is not None and count_limit < 2:
-                    errors.append(
-                        f"{path}: {selector.raw} requires previous input but local "
-                        f"retention keeps only {count_limit} file(s)"
-                    )
-                max_age = block.get("max_age_seconds")
-                if (isinstance(max_age, (int, float)) and not isinstance(max_age, bool)
-                        and max_age > age_limit):
-                    errors.append(
-                        f"{path}: {selector.raw} needs {max_age:g}s history but "
-                        f"local retention keeps only {age_limit:g}s"
-                    )
+            errors.extend(_requirement_block_errors(
+                path, index, block, enabled, retention, config_dir))
     return errors
 
 
@@ -292,7 +300,7 @@ def check_core_startup(
                 manifest = json.loads(manifest_path().read_text(encoding="utf-8"))
                 for model in ("radial", "motion"):
                     info = manifest["onnx_export"]["models"][model]
-                    if onnx_runtime._hash(asset_root / info["file"]) != info["sha256"]:
+                    if onnx_runtime.file_sha256(asset_root / info["file"]) != info["sha256"]:
                         raise RuntimeError(f"{model} ONNX graph hash mismatch")
                 features.load_normalization()
             except (FileNotFoundError, RuntimeError, ValueError, KeyError, OSError) as exc:

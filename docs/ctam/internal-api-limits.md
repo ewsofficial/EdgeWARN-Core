@@ -216,9 +216,7 @@ filename-safe public identifier. The 256-character key and string bound is
 
 ### History window
 
-The default of 5 entries is grounded twice, independently:
-`get_cell_history(cell_id, limit=5)` at
-`src/EdgeWARN/ctam/util/history.py:5`, and `_HISTORY_WINDOW = 5` at
+The default of 5 entries is grounded by `_HISTORY_WINDOW = 5` at
 `src/EdgeWARN/process/integrate/azshear/constants.py:8`, applied as
 `payload[-azshear_history_window():]` at
 `src/EdgeWARN/process/integrate/azshear/integration.py:74`. The comment at

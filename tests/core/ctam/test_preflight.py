@@ -190,6 +190,7 @@ def test_predicted_only_cycle_skips_inference_without_fatal_supervision(tmp_path
 
 
 def test_reacquired_cell_allows_predicted_history_but_rejects_bad_observed_history(tmp_path, monkeypatch):
+    from types import SimpleNamespace
     from EdgeWARN.ctam import builtins
     from EdgeWARN.ctam.run import _run_builtin_stormprob
 

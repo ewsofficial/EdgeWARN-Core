@@ -211,61 +211,59 @@ def _invalidate(candidate: DiscoveredModule, reason: str) -> DiscoveredModule:
     )
 
 
-def _order(candidates: list[DiscoveredModule]) -> list[DiscoveredModule]:
-    """Validate dependencies, then sort topologically with ties broken by id.
-
-    The sort is a Kahn pass over a *sorted* ready set rather than a comparison
-    sort over a partial order: ``after`` is not a total order, so a comparison
-    sort would give an order that depends on the input sequence. The result here
-    is a function of the dependency graph and the ids alone.
-
-    ``stormprob`` is a legal dependency and always precedes external modules; it
-    is a built-in adapter and is never a member of the result.
-    """
-    by_id = {c.module_id: c for c in candidates}
-    runnable = {c.module_id: c for c in candidates if c.state == STATE_DISCOVERED}
-
-    # Missing, unusable, or self-blocked dependencies. Iterated to a fixed point
-    # so that invalidating one module also invalidates whatever depended on it,
-    # instead of letting a transitive dependent look runnable and fail at runtime.
+def _dependency_invalidation(
+    runnable: dict[str, DiscoveredModule], by_id: dict[str, DiscoveredModule]
+) -> dict[str, str]:
+    """Find modules blocked by missing, disabled, or invalid dependencies."""
+    # Iterated to a fixed point so that invalidating one module also invalidates
+    # whatever depended on it, instead of letting a transitive dependent look
+    # runnable and fail at runtime.
     invalid_reasons: dict[str, str] = {}
     while True:
         newly_invalid: dict[str, str] = {}
         for module_id, candidate in runnable.items():
             if module_id in invalid_reasons:
                 continue
-            for dependency in candidate.manifest.after:
-                if dependency in RESERVED_MODULE_IDS:
-                    continue
-                other = by_id.get(dependency)
-                if other is None:
-                    newly_invalid[module_id] = (
-                        f"module {module_id!r} declares after = [...{dependency!r}...] "
-                        f"but no module with that id is installed in the module root; "
-                        f"install it or remove the dependency"
-                    )
-                    break
-                if other.state == STATE_SKIPPED_DISABLED:
-                    newly_invalid[module_id] = (
-                        f"module {module_id!r} depends on {dependency!r}, which is "
-                        f"disabled; enable {dependency!r} or remove the dependency"
-                    )
-                    break
-                if other.state == STATE_INVALID or dependency in invalid_reasons:
-                    newly_invalid[module_id] = (
-                        f"module {module_id!r} depends on {dependency!r}, which is "
-                        f"invalid; fix {dependency!r} first"
-                    )
-                    break
+            reason = _dependency_error(module_id, candidate, by_id, invalid_reasons)
+            if reason is not None:
+                newly_invalid[module_id] = reason
         if not newly_invalid:
             break
         invalid_reasons.update(newly_invalid)
+    return invalid_reasons
 
-    for module_id, reason in invalid_reasons.items():
-        runnable.pop(module_id, None)
 
-    # Kahn over the remaining set. Anything left with a nonzero in-degree at the
-    # end is in a cycle.
+def _dependency_error(
+    module_id: str, candidate: DiscoveredModule, by_id: dict[str, DiscoveredModule],
+    invalid_reasons: dict[str, str],
+) -> str | None:
+    for dependency in candidate.manifest.after:
+        if dependency in RESERVED_MODULE_IDS:
+            continue
+        other = by_id.get(dependency)
+        if other is None:
+            return (
+                f"module {module_id!r} declares after = [...{dependency!r}...] "
+                f"but no module with that id is installed in the module root; "
+                f"install it or remove the dependency"
+            )
+        if other.state == STATE_SKIPPED_DISABLED:
+            return (
+                f"module {module_id!r} depends on {dependency!r}, which is "
+                f"disabled; enable {dependency!r} or remove the dependency"
+            )
+        if other.state == STATE_INVALID or dependency in invalid_reasons:
+            return (
+                f"module {module_id!r} depends on {dependency!r}, which is "
+                f"invalid; fix {dependency!r} first"
+            )
+    return None
+
+
+def _topological_order(
+    runnable: dict[str, DiscoveredModule]
+) -> tuple[list[str], dict[str, set[str]]]:
+    """Kahn sort with ready-set ties broken by module id."""
     edges = {
         module_id: {
             dependency
@@ -290,17 +288,43 @@ def _order(candidates: list[DiscoveredModule]) -> list[DiscoveredModule]:
         # Re-sorted rather than appended: the ready set is a set, so the order it
         # is drained in must come from the ids, not from discovery order.
         ready = sorted(ready + newly_ready)
+    return ordered_ids, remaining
 
-    cycle_reasons: dict[str, str] = {}
-    if remaining:
-        members = ", ".join(repr(m) for m in sorted(remaining))
-        for module_id in remaining:
-            cycle_reasons[module_id] = (
-                f"module {module_id!r} is part of an 'after' dependency cycle among "
-                f"{members}; dependencies must form an acyclic graph, so break the "
-                f"cycle"
-            )
 
+def _cycle_reasons(remaining: dict[str, set[str]]) -> dict[str, str]:
+    reasons: dict[str, str] = {}
+    if not remaining:
+        return reasons
+    members = ", ".join(repr(m) for m in sorted(remaining))
+    for module_id in remaining:
+        reasons[module_id] = (
+            f"module {module_id!r} is part of an 'after' dependency cycle among "
+            f"{members}; dependencies must form an acyclic graph, so break the "
+            f"cycle"
+        )
+    return reasons
+
+
+def _order(candidates: list[DiscoveredModule]) -> list[DiscoveredModule]:
+    """Validate dependencies, then sort topologically with ties broken by id.
+
+    The sort is a Kahn pass over a *sorted* ready set rather than a comparison
+    sort over a partial order: ``after`` is not a total order, so a comparison
+    sort would give an order that depends on the input sequence. The result here
+    is a function of the dependency graph and the ids alone.
+
+    ``stormprob`` is a legal dependency and always precedes external modules; it
+    is a built-in adapter and is never a member of the result.
+    """
+    by_id = {c.module_id: c for c in candidates}
+    runnable = {c.module_id: c for c in candidates if c.state == STATE_DISCOVERED}
+
+    invalid_reasons = _dependency_invalidation(runnable, by_id)
+    for module_id in invalid_reasons:
+        runnable.pop(module_id, None)
+
+    ordered_ids, remaining = _topological_order(runnable)
+    cycle_reasons = _cycle_reasons(remaining)
     ordered: list[DiscoveredModule] = [by_id[module_id] for module_id in ordered_ids]
 
     # Everything that has no place in the dependency order still appears, sorted
