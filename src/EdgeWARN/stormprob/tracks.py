@@ -36,8 +36,6 @@ from __future__ import annotations
 import math
 from typing import Any
 
-import numpy as np
-
 from . import features as _features
 from . import geometry as _geometry
 
@@ -327,8 +325,6 @@ def build_model_inputs(
     valid_stats = stats_rows[first:]
     valid_radial_mask = radial_valid[first:]
     pad = history_steps - len(valid_current)
-    zero_current = [0.0] * _features.N_CURRENT
-    zero_traj = [0.0] * _features.N_TRAJECTORY
 
     return {
         "current": [float(v) for v in current_rows[-1]],
