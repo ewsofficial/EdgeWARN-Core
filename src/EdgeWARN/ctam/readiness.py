@@ -322,6 +322,43 @@ def _media_type(family: str | None, path: Path | None) -> str:
     return _DEFAULT_MEDIA_TYPE
 
 
+def _absent_descriptor(descriptor: CatalogFile, *, readiness: str, reason: str | None) -> CatalogFile:
+    return replace(
+        descriptor,
+        available=False,
+        validated=False,
+        readiness=readiness,
+        reason=reason,
+    )
+
+
+def _too_large_descriptor(
+    descriptor: CatalogFile, path: Path, size: int, *, suffix: str = ""
+) -> CatalogFile:
+    return replace(
+        descriptor,
+        validated=False,
+        readiness=UNAVAILABLE,
+        size_bytes=size,
+        reason=(
+            f"{path.name} is {size} bytes, above the "
+            f"{MAX_STREAMED_FILE_BYTES}-byte streamed-file limit{suffix}"
+        ),
+    )
+
+
+def _invalid_descriptor(
+    descriptor: CatalogFile, size: int | None, reason: str | None
+) -> CatalogFile:
+    return replace(
+        descriptor,
+        validated=False,
+        readiness=INVALID,
+        size_bytes=size,
+        reason=reason,
+    )
+
+
 def _json_payload(path: Path) -> tuple[Any, str | None]:
     """Parse a host-owned JSON artifact, or return why it is unusable."""
     try:
@@ -445,14 +482,8 @@ def _describe_input(
         # `unavailable`: a module can never obtain this file during this cycle.
         # The pinned manifest named it, so its disappearance is a real fault,
         # not a race the module should retry.
-        return replace(
-            descriptor,
-            available=False,
-            validated=False,
-            readiness=UNAVAILABLE,
-            reason=access_reason,
-            size_bytes=None,
-        )
+        return _absent_descriptor(
+            descriptor, readiness=UNAVAILABLE, reason=access_reason)
 
     if size is not None and size > MAX_STREAMED_FILE_BYTES:
         # Also `unavailable`, per the "Maximum streamed file size" row of
@@ -461,17 +492,8 @@ def _describe_input(
         # stays true because the artifact does exist and is readable -- the
         # schema says a module must never infer readiness from `available`
         # alone, and this is the case that proves it.
-        return replace(
-            descriptor,
-            validated=False,
-            readiness=UNAVAILABLE,
-            size_bytes=size,
-            reason=(
-                f"{path.name} is {size} bytes, above the "
-                f"{MAX_STREAMED_FILE_BYTES}-byte streamed-file limit; it cannot "
-                f"be served to a module"
-            ),
-        )
+        return _too_large_descriptor(
+            descriptor, path, size, suffix="; it cannot be served to a module")
 
     if not record.validated:
         # `invalid`: present and readable, but the source coordinator's own
@@ -605,49 +627,24 @@ def _describe_stormcells(
     available, size, access_reason = _probe(stormcell_path)
     if not available:
         readiness = _host_artifact_absent_readiness(cycle_time, now, historical)
-        return replace(
-            descriptor,
-            available=False,
-            validated=False,
-            readiness=readiness,
-            reason=access_reason,
-        )
+        return _absent_descriptor(
+            descriptor, readiness=readiness, reason=access_reason)
 
     if size is not None and size > MAX_STREAMED_FILE_BYTES:
-        return replace(
-            descriptor,
-            validated=False,
-            readiness=UNAVAILABLE,
-            size_bytes=size,
-            reason=(
-                f"{stormcell_path.name} is {size} bytes, above the "
-                f"{MAX_STREAMED_FILE_BYTES}-byte streamed-file limit"
-            ),
-        )
+        return _too_large_descriptor(descriptor, stormcell_path, size)
 
     facts, parse_reason = _json_facts(stormcell_path)
     if parse_reason is not None:
-        return replace(
-            descriptor,
-            validated=False,
-            readiness=INVALID,
-            size_bytes=size,
-            reason=parse_reason,
-        )
+        return _invalid_descriptor(descriptor, size, parse_reason)
     if not facts.is_snapshot:
         # The snapshot is a flat dict with `source, product, version,
         # latest_timestamp, features` -- not a GeoJSON FeatureCollection, and it
         # has no `type` key. See the retired Phase 0 findings, finding 3
         # (`git show 93bbcc0e^:plans/modular-ctam-phase0-findings.md`).
-        return replace(
-            descriptor,
-            validated=False,
-            readiness=INVALID,
-            size_bytes=size,
-            reason=(
-                f"{stormcell_path.name} is not a stormcell snapshot: expected a "
-                f"JSON object with a 'features' member"
-            ),
+        return _invalid_descriptor(
+            descriptor, size,
+            f"{stormcell_path.name} is not a stormcell snapshot: expected a "
+            f"JSON object with a 'features' member",
         )
 
     recorded = facts.latest_timestamp
@@ -700,48 +697,75 @@ def _describe_cell_history(
             if readiness == PENDING
             else access_reason
         )
-        return replace(
-            descriptor,
-            available=False,
-            validated=False,
-            readiness=readiness,
-            reason=reason,
-        )
+        return _absent_descriptor(descriptor, readiness=readiness, reason=reason)
 
     if size is not None and size > MAX_STREAMED_FILE_BYTES:
-        return replace(
-            descriptor,
-            validated=False,
-            readiness=UNAVAILABLE,
-            size_bytes=size,
-            reason=(
-                f"{path.name} is {size} bytes, above the "
-                f"{MAX_STREAMED_FILE_BYTES}-byte streamed-file limit"
-            ),
-        )
+        return _too_large_descriptor(descriptor, path, size)
 
     facts, parse_reason = _json_facts(path)
     if parse_reason is not None:
-        return replace(
-            descriptor,
-            validated=False,
-            readiness=INVALID,
-            size_bytes=size,
-            reason=parse_reason,
-        )
+        return _invalid_descriptor(descriptor, size, parse_reason)
     if not facts.is_list:
-        return replace(
-            descriptor,
-            validated=False,
-            readiness=INVALID,
-            size_bytes=size,
-            reason=(
-                f"{path.name} is a {facts.type_name}, but a cell history "
-                f"file is a JSON array of past states"
-            ),
+        return _invalid_descriptor(
+            descriptor, size,
+            f"{path.name} is a {facts.type_name}, but a cell history "
+            f"file is a JSON array of past states",
         )
 
     return replace(descriptor, size_bytes=size)
+
+
+def _collect_input_descriptors(
+    input_manifest: CycleInputManifest | None, seen: set[str]
+) -> list[CatalogFile]:
+    if input_manifest is None:
+        return []
+    entries: list[CatalogFile] = []
+    for record in input_manifest.inputs:
+        if record.role not in ROLES:
+            # A role outside the frozen enum is not addressable by any legal
+            # selector, and emitting it would produce a schema-invalid
+            # descriptor. Dropping it is the only honest option.
+            continue
+        descriptor = _describe_input(record, input_manifest)
+        if descriptor.file_id in seen:
+            # The pinned manifest is expected to hold one record per
+            # (family, product, role). If it holds two, manifest order
+            # decides, so the catalog is a function of the manifest rather
+            # than of iteration luck.
+            continue
+        seen.add(descriptor.file_id)
+        entries.append(descriptor)
+    return entries
+
+
+def _collect_cell_history_descriptors(
+    cells: Sequence[Mapping[str, Any]], *, cell_dir: Path, cycle_time: datetime,
+    now: datetime, historical: bool, seen: set[str],
+) -> list[CatalogFile]:
+    entries: list[CatalogFile] = []
+    for cell in cells:
+        raw_id = cell.get("id") if isinstance(cell, Mapping) else None
+        if raw_id is None or str(raw_id) == "":
+            # A cell with no id has no history file to name. Emitting
+            # `cell_history:None` would advertise an artifact that cannot exist
+            # and would collide across every such cell, so it is skipped -- and
+            # `cell_count` still counts it, so the omission is visible as a gap
+            # between `cell_count` and the descriptor count.
+            continue
+        cell_id = str(raw_id)
+        descriptor = _describe_cell_history(
+            cell_id,
+            cell_dir / f"{cell_id}.json",
+            cycle_time=cycle_time,
+            now=now,
+            historical=historical,
+        )
+        if descriptor.file_id in seen:
+            continue
+        seen.add(descriptor.file_id)
+        entries.append(descriptor)
+    return entries
 
 
 def build_catalog(
@@ -772,23 +796,7 @@ def build_catalog(
 
     entries: list[CatalogFile] = []
     seen: set[str] = set()
-
-    if input_manifest is not None:
-        for record in input_manifest.inputs:
-            if record.role not in ROLES:
-                # A role outside the frozen enum is not addressable by any legal
-                # selector, and emitting it would produce a schema-invalid
-                # descriptor. Dropping it is the only honest option.
-                continue
-            descriptor = _describe_input(record, input_manifest)
-            if descriptor.file_id in seen:
-                # The pinned manifest is expected to hold one record per
-                # (family, product, role). If it holds two, manifest order
-                # decides, so the catalog is a function of the manifest rather
-                # than of iteration luck.
-                continue
-            seen.add(descriptor.file_id)
-            entries.append(descriptor)
+    entries.extend(_collect_input_descriptors(input_manifest, seen))
 
     entries.append(
         _describe_stormcells(
@@ -805,27 +813,9 @@ def build_catalog(
     # `initialize_filesystem`, and a test that redirects the data tree needs the
     # rebind to be visible here.
     cell_dir = Path(fs.CELL_DIR)
-    for cell in cells:
-        raw_id = cell.get("id") if isinstance(cell, Mapping) else None
-        if raw_id is None or str(raw_id) == "":
-            # A cell with no id has no history file to name. Emitting
-            # `cell_history:None` would advertise an artifact that cannot exist
-            # and would collide across every such cell, so it is skipped -- and
-            # `cell_count` below still counts it, so the omission is visible as
-            # a gap between `cell_count` and the descriptor count.
-            continue
-        cell_id = str(raw_id)
-        descriptor = _describe_cell_history(
-            cell_id,
-            cell_dir / f"{cell_id}.json",
-            cycle_time=cycle_time,
-            now=now,
-            historical=historical,
-        )
-        if descriptor.file_id in seen:
-            continue
-        seen.add(descriptor.file_id)
-        entries.append(descriptor)
+    entries.extend(_collect_cell_history_descriptors(
+        cells, cell_dir=cell_dir, cycle_time=cycle_time, now=now,
+        historical=historical, seen=seen))
 
     return CTAMCycleCatalog(
         cycle_id=timestamp,
