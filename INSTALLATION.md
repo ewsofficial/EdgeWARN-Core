@@ -129,7 +129,22 @@ image fallback. Without the asset, `population` is `null` and nothing else chang
 
 Data: WorldPop (www.worldpop.org), University of Southampton, CC BY 4.0. Values
 are top-down model estimates, not a census; a polygon counts the cells whose
-centre it contains. Docker packaging of the asset is not wired yet.
+centre it contains.
+
+The Docker image bundles the grid in `/opt/edgewarn/population` and sets
+`EDGEWARN_BUNDLED_POPULATION_DIR`. To reuse a grid already built in
+`assets/population/grid` instead of downloading about 600 MB during the build,
+pass it as the optional `population_seed` build context:
+
+```bash
+docker buildx build --load \
+  --build-context nws_zones_seed=assets/nws_zones \
+  --build-context population_seed=assets/population/grid \
+  -t edgewarn:3.2.0 .
+```
+
+The grid stays uncompressed on disk so it can be memory-mapped (about 320 MB);
+image layers are compressed in transit (about 70 MB with gzip).
 
 ## API deployment
 
