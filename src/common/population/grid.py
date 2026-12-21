@@ -82,7 +82,7 @@ def _arrays() -> Optional[dict[str, np.ndarray]]:
 
 
 def _wrap(coords: Any) -> Any:
-    if isinstance(coords[0], (int, float)):
+    if not isinstance(coords[0], (list, tuple)):  # a position; NWS parses numbers as Decimal
         lon = float(coords[0])
         return (lon - 360.0 if lon > 180.0 else lon, float(coords[1]))
     return [_wrap(item) for item in coords]

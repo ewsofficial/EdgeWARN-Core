@@ -48,6 +48,14 @@ def test_partial_square_counts_cell_centres(asset):
     assert grid.summarize({"type": "Polygon", "coordinates": [half]})["total"] == 500
 
 
+def test_decimal_coordinates(asset):
+    from decimal import Decimal
+
+    ring = [[Decimal(str(lon)), Decimal(str(lat))] for lon, lat in BLOCK]
+    result = grid.summarize({"type": "Polygon", "coordinates": [ring]})
+    assert result["total"] == 1000
+
+
 def test_multipolygon_and_wrapped_longitude(asset):
     wrapped = [[lon + 360.0, lat] for lon, lat in BLOCK]
     geom = {"type": "MultiPolygon", "coordinates": [[wrapped], [_square(-120, 40, -119.9, 40.1)]]}
