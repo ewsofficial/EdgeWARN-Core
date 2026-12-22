@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Added: population exposure for alerts
+- Official NWS alert snapshots, every `status == "ok"` StormProb lead
+  (T+15/30/45/60), and the 0-30 min swept StormProb alert now carry a
+  `population` object: `total`, `under_5`, `age_65_plus` (persons), `coverage`
+  (0-1 valid-source share of the counted cells) and `source`. It is `null` when
+  the asset is missing or the geometry is invalid; alerts and StormProb never
+  wait on it. The StormProb SQLite schema and field binary are unchanged.
+- `scripts/download_population.py` downloads, crops and computes
+  `assets/population/grid` from WorldPop Global2 R2025A (2025, USA, 1 km,
+  constrained, UN-adjusted), resampled conservatively onto the 0.01 degree MRMS
+  grid. The reader uses `assets/population/grid`; the container
+  fallback is `EDGEWARN_BUNDLED_POPULATION_DIR` (a directory holding the `grid/` contents).
+- Population data: WorldPop (www.worldpop.org), University of Southampton,
+  CC BY 4.0. Counts are top-down model estimates, not a census.
+
 ## [3.2.0]
 
 ### Added: realtime Core execution-time profiler

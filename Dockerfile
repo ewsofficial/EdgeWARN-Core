@@ -42,6 +42,27 @@ RUN if [ -n "$(find /opt/edgewarn/nws-zones -name zones.json -print -quit)" ]; t
     fi \
     && test -n "$(find /opt/edgewarn/nws-zones -name zones.json -print -quit)"
 
+# The population grid is advisory (alerts report `population: null` without it)
+# but static, so it is built into the image instead of fetched on first run. A
+# grid built earlier by scripts/download_population.py can be supplied as the
+# optional `population_seed` named build context (the directory holding
+# manifest.json); otherwise the script downloads and samples WorldPop here.
+FROM scratch AS population_seed
+COPY docker/population-seed/README.md /README.md
+
+FROM runtime-build AS population
+COPY --from=population_seed / /opt/edgewarn/population/
+COPY scripts/download_population.py /tmp/download_population.py
+RUN if [ -f /opt/edgewarn/population/manifest.json ]; then \
+        echo "Bundling pre-built population grid"; \
+    else \
+        /opt/conda/envs/EdgeWARN/bin/python /tmp/download_population.py --dir /tmp/population \
+        && mkdir -p /opt/edgewarn/population \
+        && cp -a /tmp/population/grid/. /opt/edgewarn/population/; \
+    fi \
+    && rm -f /opt/edgewarn/population/README.md \
+    && test -f /opt/edgewarn/population/manifest.json
+
 # The Node API shares the processing image but is started as its own service
 # (see compose.yaml); only production dependencies and API sources are bundled.
 FROM node:22-bookworm-slim AS api-build
@@ -58,6 +79,7 @@ FROM continuumio/miniconda3:25.3.1-1
 COPY --from=runtime-build /opt/conda/envs/EdgeWARN /opt/conda/envs/EdgeWARN
 COPY --from=runtime-build /etc/edgewarn/config /etc/edgewarn/config
 COPY --from=nws-zones /opt/edgewarn/nws-zones /opt/edgewarn/nws-zones
+COPY --from=population /opt/edgewarn/population /opt/edgewarn/population
 COPY --from=api-build /usr/local/bin/node /usr/local/bin/node
 COPY --from=api-build /opt/edgewarn/api /opt/edgewarn/api
 
@@ -72,6 +94,7 @@ ENV PATH="/opt/conda/envs/EdgeWARN/bin:${PATH}" \
     EDGEWARN_BASE_DIR="/var/lib/edgewarn" \
     EDGEWARN_CONFIG_DIR="/etc/edgewarn/config" \
     EDGEWARN_BUNDLED_NWS_ZONES_DIR="/opt/edgewarn/nws-zones" \
+    EDGEWARN_BUNDLED_POPULATION_DIR="/opt/edgewarn/population" \
     EDGEWARN_WITH_API=1 \
     PYTHONUNBUFFERED=1 \
     EDGEWARN_LOG_DIR="/var/log/edgewarn"

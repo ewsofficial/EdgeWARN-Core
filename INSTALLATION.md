@@ -110,6 +110,42 @@ docker buildx build --load --build-context nws_zones_seed=assets/nws_zones \
 Without that context the build still syncs from weather.gov and fails when no
 zones are produced.
 
+### Population grid
+
+Alerts and StormProb leads report people covered by their polygon from a grid
+sampled onto the 0.01 degree MRMS grid. Build it once from the repository root:
+
+```bash
+python scripts/download_population.py
+```
+
+The script downloads about 600 MB of WorldPop Global2 R2025A rasters (2025, USA,
+1 km, constrained, UN-adjusted) into a temporary directory, verifies their sha256,
+crops them to the MRMS domain, and writes the resampled grids as uncompressed
+`.npy` files plus `manifest.json` into `assets/population/grid` so processes can
+memory-map them. The location
+is fixed at `assets/population/grid`; `EDGEWARN_BUNDLED_POPULATION_DIR` is the
+image fallback. Without the asset, `population` is `null` and nothing else changes.
+
+Data: WorldPop (www.worldpop.org), University of Southampton, CC BY 4.0. Values
+are top-down model estimates, not a census; a polygon counts the cells whose
+centre it contains.
+
+The Docker image bundles the grid in `/opt/edgewarn/population` and sets
+`EDGEWARN_BUNDLED_POPULATION_DIR`. To reuse a grid already built in
+`assets/population/grid` instead of downloading about 600 MB during the build,
+pass it as the optional `population_seed` build context:
+
+```bash
+docker buildx build --load \
+  --build-context nws_zones_seed=assets/nws_zones \
+  --build-context population_seed=assets/population/grid \
+  -t edgewarn:3.2.0 .
+```
+
+The grid stays uncompressed on disk so it can be memory-mapped (about 320 MB);
+image layers are compressed in transit (about 70 MB with gzip).
+
 ## API deployment
 
 Run `npm run api` independently (port 5000), or `npm run debug:api` (port 3001).

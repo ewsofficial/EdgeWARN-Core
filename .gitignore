@@ -56,6 +56,9 @@ node_modules
 # populate this directory at runtime; it must not be re-committed.
 /assets/nws_zones/
 
+# Population grid built by scripts/download_population.py (WorldPop, CC BY 4.0).
+/assets/population/
+
 .kilo
 # Local planning notes and generated reports (never commit)
 plans/
