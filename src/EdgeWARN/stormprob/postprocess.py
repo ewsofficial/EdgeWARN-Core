@@ -16,6 +16,10 @@ import math
 import threading
 
 import numpy as np
+from affine import Affine
+from rasterio.features import shapes
+from shapely.affinity import translate
+from shapely.geometry import MultiPoint, MultiPolygon, Polygon, box, mapping, shape
 
 
 VERSION = "stormprob-postprocess/v4"
@@ -398,13 +402,11 @@ def _add_vertex_if_needed(polygon):
     b = coords[(longest + 1) % len(coords)]
     midpoint = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
     coords.insert(longest + 1, midpoint)
-    from shapely.geometry import Polygon
     return Polygon(coords)
 
 
 def _circumscribed_polygon(points, vertex_limit):
     """Build an outer polygon with evenly distributed support-line normals."""
-    from shapely.geometry import Polygon
 
     points = np.asarray(points, dtype=np.float64)
     center = points.mean(axis=0)
@@ -441,7 +443,6 @@ def _circumscribed_polygon(points, vertex_limit):
 
 def _reduced_outer_hull(envelope, vertex_limit):
     """Remove the least costly convex-hull edges without excluding the hull."""
-    from shapely.geometry import Polygon
 
     coords = np.asarray(envelope.exterior.coords[:-1], dtype=np.float64)
     while len(coords) > vertex_limit:
@@ -502,7 +503,6 @@ def _simplified_outer_hull(envelope, vertex_limit, reference, buffer_km):
 
 def _operational_envelope_local(original, predicted, *, buffer_km=OPERATIONAL_BUFFER_KM):
     """Build a compact buffered envelope in local east/north kilometres."""
-    from shapely.geometry import MultiPoint, Polygon
 
     original = np.asarray(original, dtype=np.float64)
     predicted = np.asarray(predicted, dtype=np.float64)
@@ -589,10 +589,6 @@ def _to_local(polygon_latlon, centroid_latlon):
 
 def _mask_polygons_local(mask):
     """Polygonize one 201x201 grid mask into shapely polygons in local km."""
-    from affine import Affine
-    from rasterio.features import shapes
-    from shapely.geometry import shape
-
     transform = Affine.translation(-100.5, 100.5) * Affine.scale(1, -1)
     # Rasterio expects north-to-south rows; occupancy rows are ascending north.
     image = np.ascontiguousarray(np.asarray(mask, dtype=np.bool_)[::-1].astype(np.uint8))
@@ -604,9 +600,6 @@ def _mask_polygons_local(mask):
 
 def polygons_from_masks(masks, centroid_latlon):
     """Polygonize each instantaneous mask into valid GeoJSON lon/lat rings."""
-    from shapely.affinity import translate
-    from shapely.geometry import MultiPolygon, Polygon, box, mapping, shape
-
     masks = np.asarray(masks, dtype=np.bool_)
     lat, lon = map(float, centroid_latlon)
     if masks.shape != (4, 201, 201) or not (-90 < lat < 90) or not math.isfinite(lon):

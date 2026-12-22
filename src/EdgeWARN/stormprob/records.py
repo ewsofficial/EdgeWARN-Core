@@ -48,21 +48,31 @@ FLAG_CORRUPT = "corrupt-value"
 _SCALAR_SOURCE_FAMILIES = ("probsevere", "mrms", "rap")
 _WIND_SOURCE_FAMILY = "rap"
 
+# Single source of truth for which feature group owns each feature name. The
+# RAP surface/derived sets and the MRMS scalar set are disjoint; wind_field.*
+# and morphology.* patterns cover the generated names.
+_RAP_SCALAR_FEATURES = frozenset({
+    "u10m", "v10m", "temp_2m", "dewpoint_2m", "freezing_level_m",
+})
+_RAP_DERIVED_FEATURES = frozenset({"dewpoint_depression", "freezing_level_height"})
+_MRMS_SCALAR_FEATURES = frozenset({
+    "Ref0", "Ref5", "Ref15", "maxRALA", "maxPrecipRate", "maxVIL",
+    "p50VIL", "p90VIL", "p95VIL", "maxVILDensity", "p50VILDensity",
+    "p90VILDensity", "p95VILDensity", "maxVII", "maxEchoTop18",
+    "p90EchoTop18", "p95EchoTop18", "maxEchoTop30", "p90EchoTop30",
+    "p90EchoTop50", "maxAzShearLow", "p95AzShearLow",
+    "maxAzShearMid", "p95AzShearMid",
+})
+
 
 def _family_for_feature(name: str) -> str:
-    if name.startswith("wind_field.") or name in ("u10m", "v10m", "temp_2m",
-                                                  "dewpoint_2m", "freezing_level_m"):
+    if name.startswith("wind_field.") or name in _RAP_SCALAR_FEATURES:
         return "rap"
-    if name in ("dewpoint_depression", "freezing_level_height"):
+    if name in _RAP_DERIVED_FEATURES:
         return "rap-derived"
     if name.startswith("morphology."):
         return "detection"
-    if name in ("Ref0", "Ref5", "Ref15", "maxRALA", "maxPrecipRate", "maxVIL",
-                "p50VIL", "p90VIL", "p95VIL", "maxVILDensity", "p50VILDensity",
-                "p90VILDensity", "p95VILDensity", "maxVII", "maxEchoTop18",
-                "p90EchoTop18", "p95EchoTop18", "maxEchoTop30", "p90EchoTop30",
-                "p90EchoTop50", "maxAzShearLow", "p95AzShearLow",
-                "maxAzShearMid", "p95AzShearMid"):
+    if name in _MRMS_SCALAR_FEATURES:
         return "mrms"
     return "probsevere"
 
@@ -130,6 +140,169 @@ def _iso_or_none(value: Any) -> str | None:
         return None
 
 
+def _parse_analysis_time(record: dict[str, Any], reasons: list[str]) -> Any:
+    try:
+        parsed = _features.parse_analysis_timestamp(record["analysis_time"])
+    except Exception:
+        record["analysis_time_parsed"] = False
+        reasons.append("corrupt-sample:bad-timestamp")
+        return None
+    record["analysis_time_parsed"] = True
+    return parsed
+
+
+def _apply_geometry(record: dict[str, Any], cell: dict, reasons: list[str]) -> None:
+    """Prefer detection-time full-precision geometry, else the rounded fallback."""
+    stored_geometry = (cell.get("stormprob") or {}).get("geometry")
+    if isinstance(stored_geometry, dict) and stored_geometry.get("radial"):
+        geometry = stored_geometry
+        geometry_source = "detection-full-precision"
+    else:
+        profile = _geometry.radial_profile_for_cell(
+            cell.get("centroid"), cell.get("bbox"))
+        geometry = {
+            "centroid_full": None,
+            "polygon_full": None,
+            "radial": profile,
+            "fallback": "rounded-fallback",
+        }
+        geometry_source = "rounded-fallback"
+        reasons.append("geometry:rounded-fallback")
+
+    record["geometry_source"] = geometry_source
+    record["centroid"] = (
+        geometry.get("centroid_full") or list(cell.get("centroid") or []))
+    record["polygon"] = geometry.get("polygon_full") or cell.get("bbox")
+    radial = geometry.get("radial") or {}
+    record["radial_profile"] = list(radial.get("radii_km") or [0.0] * _geometry.N_RAYS)
+    record["radial_log_area"] = radial.get("log_area")
+    record["radial_area_km2"] = radial.get("area_km2", 0.0)
+    record["geometry_status"] = radial.get("status", _geometry.STATUS_SKIPPED)
+    if radial.get("reason"):
+        reasons.append(f"geometry:{radial['reason']}")
+    if radial.get("longitude_unwrapped"):
+        reasons.append("geometry:longitude-unwrapped")
+
+
+def _coerce_raw_value(value: Any) -> Any:
+    if isinstance(value, bool):
+        return "corrupt:bool"
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else "corrupt:non-finite"
+    if isinstance(value, str):
+        return value
+    return "corrupt:non-scalar"
+
+
+def _raw_source_values(properties: dict, reasons: list[str]) -> dict[str, Any]:
+    try:
+        flattened = _features.flatten_properties(properties)
+    except Exception:
+        flattened = {}
+        reasons.append("corrupt-sample:properties-not-flattenable")
+    return {
+        name: _coerce_raw_value(flattened.get(name))
+        for name in _features.UNIVERSAL_PROPERTY_FEATURES
+    }
+
+
+def _extract_property_features(
+    properties: dict, reasons: list[str]
+) -> tuple[list[float], list[str]]:
+    try:
+        return _features.build_property_feature_vector(properties)
+    except Exception:
+        reasons.append("corrupt-sample:feature-extraction-failed")
+        return (
+            [_features.MISSING_SENTINEL] * _features.N_PROPERTY,
+            [FLAG_CORRUPT] * _features.N_PROPERTY,
+        )
+
+
+def _predict_initial_wind(
+    properties: dict, reasons: list[str]
+) -> tuple[dict[str, float], str]:
+    missing = {"u": _features.MISSING_SENTINEL, "v": _features.MISSING_SENTINEL}
+    try:
+        return _features.predict_initial_wind(properties), "ok"
+    except _features.NoUsableWindPair as exc:
+        reasons.append(f"no-usable-wind-pair:{exc}")
+        return missing, "no-usable-wind-pair"
+    except Exception as exc:
+        reasons.append(f"corrupt-sample:wind-field ({exc})")
+        return missing, "corrupt-wind-field"
+
+
+def _quality_flags(
+    property_flags: list[str],
+    absent_families: set[str],
+    initial_status: str,
+) -> tuple[dict[str, str], int]:
+    quality: dict[str, str] = {}
+    missing_fields = 0
+    for name, flag in zip(_features.UNIVERSAL_PROPERTY_FEATURES, property_flags):
+        if flag == FLAG_OK:
+            quality[name] = FLAG_OK
+            continue
+        family = _family_for_feature(name)
+        if family in absent_families or (
+                name.startswith("wind_field.")
+                and _WIND_SOURCE_FAMILY in absent_families):
+            quality[name] = FLAG_MISSING_SOURCE
+        else:
+            quality[name] = FLAG_MISSING_FIELD
+        missing_fields += 1
+    initial_flag = FLAG_OK if initial_status == "ok" else FLAG_MISSING_FIELD
+    quality["initial_u"] = initial_flag
+    quality["initial_v"] = initial_flag
+    return quality, missing_fields
+
+
+def _audit_cycle_manifest(
+    cycle_manifest, parsed_time: Any, reasons: list[str]
+) -> None:
+    if cycle_manifest is None or parsed_time is None:
+        return
+    try:
+        manifest_times: dict[str, Any] = {}
+        for record_input in getattr(cycle_manifest, "inputs", ()):
+            family = getattr(record_input, "family", "")
+            moment = getattr(record_input, "analysis_time", None)
+            if family and moment is not None:
+                manifest_times.setdefault(str(family), moment)
+        rap_max_age = getattr(cycle_manifest, "rap_max_age_seconds", None)
+        for issue in _features.audit_source_times(
+                parsed_time, manifest_times, rap_max_age_seconds=rap_max_age):
+            reasons.append(f"manifest:{issue}")
+    except Exception as exc:
+        reasons.append(f"manifest:audit-failed ({exc})")
+
+
+def _apply_readiness(
+    record: dict[str, Any],
+    reasons: list[str],
+    *,
+    cell_id: Any,
+    parsed_time: Any,
+    initial_status: str,
+) -> None:
+    geometry_ok = record["geometry_status"] == _geometry.STATUS_OK
+    identity_ok = cell_id is not None and parsed_time is not None and not any(
+        reason.startswith("corrupt-sample") for reason in reasons)
+    wind_ok = initial_status == "ok"
+    record["inference_ready"] = bool(geometry_ok and identity_ok and wind_ok)
+    if not record["inference_ready"]:
+        if not geometry_ok:
+            reasons.append("not-ready:geometry")
+        if not identity_ok:
+            reasons.append("not-ready:identity")
+        if not wind_ok:
+            reasons.append("not-ready:initial-wind")
+
+
 def build_observation_record(
     cell: dict,
     analysis_time: str | None = None,
@@ -157,114 +330,31 @@ def build_observation_record(
     record["analysis_time"] = analysis_time or timestamp
     if cell_id is None:
         reasons.append("corrupt-sample:missing-cell-id")
-    try:
-        parsed_time = _features.parse_analysis_timestamp(record["analysis_time"])
-        record["analysis_time_parsed"] = True
-    except Exception:
-        parsed_time = None
-        record["analysis_time_parsed"] = False
-        reasons.append("corrupt-sample:bad-timestamp")
+    parsed_time = _parse_analysis_time(record, reasons)
 
     properties = cell.get("properties")
     if not isinstance(properties, dict):
         properties = {}
         reasons.append("corrupt-sample:properties-not-mapping")
 
-    # --- geometry: prefer detection-time full precision -------------------
-    stored_geometry = (cell.get("stormprob") or {}).get("geometry")
-    if isinstance(stored_geometry, dict) and stored_geometry.get("radial"):
-        geometry = stored_geometry
-        geometry_source = "detection-full-precision"
-    else:
-        centroid = cell.get("centroid")
-        polygon = cell.get("bbox")
-        profile = _geometry.radial_profile_for_cell(centroid, polygon)
-        geometry = {
-            "centroid_full": None,
-            "polygon_full": None,
-            "radial": profile,
-            "fallback": "rounded-fallback",
-        }
-        geometry_source = "rounded-fallback"
-        reasons.append("geometry:rounded-fallback")
-    record["geometry_source"] = geometry_source
-    record["centroid"] = (geometry.get("centroid_full")
-                          or list(cell.get("centroid") or []))
-    record["polygon"] = geometry.get("polygon_full") or cell.get("bbox")
-    radial = geometry.get("radial") or {}
-    record["radial_profile"] = list(radial.get("radii_km") or [0.0] * _geometry.N_RAYS)
-    record["radial_log_area"] = radial.get("log_area")
-    record["radial_area_km2"] = radial.get("area_km2", 0.0)
-    record["geometry_status"] = radial.get("status", _geometry.STATUS_SKIPPED)
-    if radial.get("reason"):
-        reasons.append(f"geometry:{radial['reason']}")
-    if radial.get("longitude_unwrapped"):
-        reasons.append("geometry:longitude-unwrapped")
+    _apply_geometry(record, cell, reasons)
 
-    # --- raw source values -------------------------------------------------
-    try:
-        flattened = _features.flatten_properties(properties)
-    except Exception:
-        flattened = {}
-        reasons.append("corrupt-sample:properties-not-flattenable")
-    raw_values: dict[str, Any] = {}
-    for name in _features.UNIVERSAL_PROPERTY_FEATURES:
-        value = flattened.get(name)
-        if isinstance(value, bool):
-            raw_values[name] = "corrupt:bool"
-        elif value is None:
-            raw_values[name] = None
-        elif isinstance(value, (int, float)):
-            number = float(value)
-            raw_values[name] = number if math.isfinite(number) else "corrupt:non-finite"
-        elif isinstance(value, str):
-            raw_values[name] = value
-        else:
-            raw_values[name] = "corrupt:non-scalar"
-    record["raw_values"] = raw_values
+    record["raw_values"] = _raw_source_values(properties, reasons)
     record["units"] = feature_units()
 
-    # --- source analysis times --------------------------------------------
-    record["source_times"] = {family: _iso_or_none(value)
-                              for family, value in source_times.items()}
-    absent_families = {family for family, value in source_times.items() if value is None}
+    record["source_times"] = {
+        family: _iso_or_none(value) for family, value in source_times.items()
+    }
+    absent_families = {
+        family for family, value in source_times.items() if value is None
+    }
     for family in sorted(absent_families):
         reasons.append(f"missing-source:{family}")
 
-    # --- derived model features -------------------------------------------
-    try:
-        property_vector, property_flags = _features.build_property_feature_vector(properties)
-    except Exception:
-        property_vector = [_features.MISSING_SENTINEL] * _features.N_PROPERTY
-        property_flags = [FLAG_CORRUPT] * _features.N_PROPERTY
-        reasons.append("corrupt-sample:feature-extraction-failed")
-    try:
-        initial = _features.predict_initial_wind(properties)
-        initial_status = "ok"
-    except _features.NoUsableWindPair as exc:
-        initial = {"u": _features.MISSING_SENTINEL, "v": _features.MISSING_SENTINEL}
-        initial_status = "no-usable-wind-pair"
-        reasons.append(f"no-usable-wind-pair:{exc}")
-    except Exception as exc:
-        initial = {"u": _features.MISSING_SENTINEL, "v": _features.MISSING_SENTINEL}
-        initial_status = "corrupt-wind-field"
-        reasons.append(f"corrupt-sample:wind-field ({exc})")
-
-    quality: dict[str, str] = {}
-    missing_fields = 0
-    for name, flag in zip(_features.UNIVERSAL_PROPERTY_FEATURES, property_flags):
-        if flag == FLAG_OK:
-            quality[name] = FLAG_OK
-        else:
-            family = _family_for_feature(name)
-            if family in absent_families or (
-                    name.startswith("wind_field.") and _WIND_SOURCE_FAMILY in absent_families):
-                quality[name] = FLAG_MISSING_SOURCE
-            else:
-                quality[name] = FLAG_MISSING_FIELD
-            missing_fields += 1
-    quality["initial_u"] = FLAG_OK if initial_status == "ok" else FLAG_MISSING_FIELD
-    quality["initial_v"] = FLAG_OK if initial_status == "ok" else FLAG_MISSING_FIELD
+    property_vector, property_flags = _extract_property_features(properties, reasons)
+    initial, initial_status = _predict_initial_wind(properties, reasons)
+    quality, missing_fields = _quality_flags(
+        property_flags, absent_families, initial_status)
     record["quality"] = quality
     if missing_fields:
         reasons.append(f"missing-fields:{missing_fields}")
@@ -275,35 +365,10 @@ def build_observation_record(
     record["initial_wind_mps"] = {"u": float(initial["u"]), "v": float(initial["v"])}
     record["initial_wind_status"] = initial_status
 
-    # --- cycle-manifest audit ----------------------------------------------
-    if cycle_manifest is not None and parsed_time is not None:
-        try:
-            manifest_times: dict[str, Any] = {}
-            for record_input in getattr(cycle_manifest, "inputs", ()):
-                family = getattr(record_input, "family", "")
-                moment = getattr(record_input, "analysis_time", None)
-                if family and moment is not None:
-                    manifest_times.setdefault(str(family), moment)
-            rap_max_age = getattr(cycle_manifest, "rap_max_age_seconds", None)
-            for issue in _features.audit_source_times(
-                    parsed_time, manifest_times, rap_max_age_seconds=rap_max_age):
-                reasons.append(f"manifest:{issue}")
-        except Exception as exc:
-            reasons.append(f"manifest:audit-failed ({exc})")
-
-    # --- readiness ----------------------------------------------------------
-    geometry_ok = record["geometry_status"] == _geometry.STATUS_OK
-    identity_ok = cell_id is not None and parsed_time is not None and not any(
-        r.startswith("corrupt-sample") for r in reasons)
-    wind_ok = initial_status == "ok"
-    record["inference_ready"] = bool(geometry_ok and identity_ok and wind_ok)
-    if not record["inference_ready"]:
-        if not geometry_ok:
-            reasons.append("not-ready:geometry")
-        if not identity_ok:
-            reasons.append("not-ready:identity")
-        if not wind_ok:
-            reasons.append("not-ready:initial-wind")
+    _audit_cycle_manifest(cycle_manifest, parsed_time, reasons)
+    _apply_readiness(
+        record, reasons, cell_id=cell_id, parsed_time=parsed_time,
+        initial_status=initial_status)
     # ``storm_age_seconds`` / ``valid_history_length`` are track-relative and
     # are filled by the track builder (tracks.py); placeholders stay 0 here.
     record["reasons"] = sorted(set(reasons))

@@ -8,7 +8,6 @@ filesystem dependency so every caller uses the same rules.
 from __future__ import annotations
 
 import json
-import math
 import re
 import threading
 import uuid
@@ -30,16 +29,22 @@ def _segments(pointer: Any) -> tuple[str, ...]:
         raise APIError("forbidden_path", "patch path must be a non-root JSON Pointer", 403)
     raw = pointer[1:].split("/")
     if not raw or any(not segment for segment in raw):
-        raise APIError("forbidden_path", "patch path cannot address a container or trailing segment", 403, pointer=pointer)
+        raise APIError(
+            "forbidden_path", "patch path cannot address a container or trailing segment",
+            403, pointer=pointer)
     decoded: list[str] = []
     for segment in raw:
         index = 0
         value = ""
         while index < len(segment):
             if segment[index] != "~":
-                value += segment[index]; index += 1; continue
+                value += segment[index]
+                index += 1
+                continue
             if index + 1 >= len(segment) or segment[index + 1] not in "01":
-                raise APIError("invalid_patch", "patch path has an invalid JSON Pointer escape", 400, pointer=pointer)
+                raise APIError(
+                    "invalid_patch", "patch path has an invalid JSON Pointer escape",
+                    400, pointer=pointer)
             value += "~" if segment[index + 1] == "0" else "/"
             index += 2
         decoded.append(value)
@@ -55,16 +60,23 @@ def validate_patch_path(manifest: ModuleManifest, pointer: Any) -> tuple[str, ..
     """
     segments = _segments(pointer)
     if len(segments) < 2 or segments[0] not in {"modules", "properties"}:
-        raise APIError("forbidden_path", "patches may only target modules or properties owned by the caller", 403, pointer=pointer)
+        raise APIError(
+            "forbidden_path",
+            "patches may only target modules or properties owned by the caller",
+            403, pointer=pointer)
     container, key = segments[:2]
     # These are legal JSON Pointer values but are not useful CTAM output keys.
     # Rejecting them avoids any opportunity for a later adapter to normalize a
     # nested object path differently from this authoritative gate.
     if any(segment in {".", "..", "~"} for segment in segments[2:]):
-        raise APIError("forbidden_path", "patch path contains a reserved nested key", 403, pointer=pointer)
+        raise APIError(
+            "forbidden_path", "patch path contains a reserved nested key",
+            403, pointer=pointer)
     if container == "modules":
         if key.casefold() in _RESERVED_MODULE_KEYS or key != manifest.name:
-            raise APIError("forbidden_path", "module namespace is not owned by the caller", 403, pointer=pointer)
+            raise APIError(
+                "forbidden_path", "module namespace is not owned by the caller",
+                403, pointer=pointer)
         return segments
     allowed = set()
     for grant in manifest.writes:
@@ -74,9 +86,13 @@ def validate_patch_path(manifest: ModuleManifest, pointer: Any) -> tuple[str, ..
         if grant.json_pointer.startswith(prefix):
             allowed.add(grant.json_pointer[len(prefix):])
     if key not in allowed or not key.startswith(f"{manifest.module_id}_"):
-        raise APIError("forbidden_path", "property key is not a declared caller-owned property", 403, pointer=pointer)
+        raise APIError(
+            "forbidden_path", "property key is not a declared caller-owned property",
+            403, pointer=pointer)
     if len(segments) != 2:
-        raise APIError("forbidden_path", "properties patches may only replace one declared scalar", 403, pointer=pointer)
+        raise APIError(
+            "forbidden_path", "properties patches may only replace one declared scalar",
+            403, pointer=pointer)
     return segments
 
 
@@ -110,7 +126,9 @@ def _json_payload(value: Any) -> tuple[Any, int]:
     if depth(value) > MAX_PUBLIC_ROUTE_DEPTH:
         raise APIError("invalid_patch", "route payload exceeds the maximum JSON nesting depth", 400)
     if len(encoded) > MAX_PUBLIC_ROUTE_PAYLOAD_BYTES:
-        raise APIError("request_too_large", "route payload exceeds the per-route limit", 413, limit=MAX_PUBLIC_ROUTE_PAYLOAD_BYTES)
+        raise APIError(
+            "request_too_large", "route payload exceeds the per-route limit",
+            413, limit=MAX_PUBLIC_ROUTE_PAYLOAD_BYTES)
     return deepcopy(value), len(encoded)
 
 
@@ -149,7 +167,14 @@ class ModuleTransaction:
 
 class CTAMTransactionService:
     """Revisioned in-memory working set for exactly one CTAM cycle."""
-    def __init__(self, *, cells: Sequence[Mapping[str, Any]], histories: Mapping[str, Sequence[Mapping[str, Any]]] | None = None, manifests: Mapping[str, ModuleManifest]) -> None:
+
+    def __init__(
+        self,
+        *,
+        cells: Sequence[Mapping[str, Any]],
+        histories: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+        manifests: Mapping[str, ModuleManifest],
+    ) -> None:
         # The loopback server is a ThreadingHTTPServer, so two modules writing
         # at the same time can interleave inside any service call. Every
         # working-set mutation therefore runs under this lock: without it,
@@ -166,8 +191,12 @@ class CTAMTransactionService:
     def checkpoint(self):
         """Snapshot the working set before a single external module runs."""
         with self._lock:
-            return (deepcopy(self.cells), deepcopy(self.histories),
-                    dict(self.cell_revisions), dict(self.history_revisions))
+            return (
+                deepcopy(self.cells),
+                deepcopy(self.histories),
+                dict(self.cell_revisions),
+                dict(self.history_revisions),
+            )
 
     def revoke_after_contract_violation(self, module_id: str, checkpoint) -> None:
         """Discard even sealed work if a module used an undeclared input."""
@@ -192,28 +221,47 @@ class CTAMTransactionService:
         if tx.sealed or tx.abandoned:
             raise APIError("transaction_sealed", "transaction is already sealed or abandoned", 409)
 
-    def stage_cell(self, module_id: str, cell_id: str, *, revision: int, operations: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    def stage_cell(
+        self, module_id: str, cell_id: str, *, revision: int,
+        operations: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
         with self._lock:
             tx = self._transaction(module_id)
             self._require_open(tx)
-            if cell_id not in self.cells: raise APIError("not_found", "storm cell was not found", 404)
+            if cell_id not in self.cells:
+                raise APIError("not_found", "storm cell was not found", 404)
             observed = self.cell_revisions[cell_id]
-            if revision != observed: raise APIError("stale_revision", "storm cell revision is stale", 409, expected_revision=revision, observed_revision=observed)
-            self._stage(self.manifests[module_id], tx.staged_cells.setdefault(cell_id, []), operations, resource="stormcells.current", existing=self.cells[cell_id])
+            if revision != observed:
+                raise APIError(
+                    "stale_revision", "storm cell revision is stale", 409,
+                    expected_revision=revision, observed_revision=observed)
+            self._stage(
+                self.manifests[module_id], tx.staged_cells.setdefault(cell_id, []),
+                operations, resource="stormcells.current", existing=self.cells[cell_id])
             return {"revision": observed, "staged_operations": len(tx.staged_cells[cell_id])}
 
-    def stage_history(self, module_id: str, cell_id: str, timestamp: str, *, revision: int, operations: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    def stage_history(
+        self, module_id: str, cell_id: str, timestamp: str, *, revision: int,
+        operations: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
         with self._lock:
             tx = self._transaction(module_id)
             self._require_open(tx)
             history = self.histories.get(cell_id)
-            if history is None: raise APIError("not_found", "cell history was not found", 404)
+            if history is None:
+                raise APIError("not_found", "cell history was not found", 404)
             observed = self.history_revisions[cell_id]
-            if revision != observed: raise APIError("stale_revision", "cell history revision is stale", 409, expected_revision=revision, observed_revision=observed)
+            if revision != observed:
+                raise APIError(
+                    "stale_revision", "cell history revision is stale", 409,
+                    expected_revision=revision, observed_revision=observed)
             entry = next((item for item in history if str(item.get("timestamp")) == timestamp), None)
-            if entry is None: raise APIError("not_found", "history timestamp was not found", 404)
+            if entry is None:
+                raise APIError("not_found", "history timestamp was not found", 404)
             key = (cell_id, timestamp)
-            self._stage(self.manifests[module_id], tx.staged_history.setdefault(key, []), operations, resource="cells.history", existing=entry)
+            self._stage(
+                self.manifests[module_id], tx.staged_history.setdefault(key, []),
+                operations, resource="cells.history", existing=entry)
             return {"revision": observed, "staged_operations": len(tx.staged_history[key])}
 
     def _stage(self, manifest, destination, operations, *, resource, existing):
@@ -221,21 +269,28 @@ class CTAMTransactionService:
             raise APIError("invalid_patch", "operations must be a non-empty array", 400)
         for operation in operations:
             if not isinstance(operation, Mapping) or operation.get("op") not in _PATCH_OPS:
-                raise APIError("invalid_patch", "only add, replace, and test operations are supported", 400)
+                raise APIError(
+                    "invalid_patch", "only add, replace, and test operations are supported", 400)
             segments = validate_patch_path(manifest, operation.get("path"))
             if not _declares_write(manifest, resource, segments):
-                raise APIError("forbidden_path", "patch path is not declared for this resource", 403, pointer=operation.get("path"))
+                raise APIError(
+                    "forbidden_path", "patch path is not declared for this resource",
+                    403, pointer=operation.get("path"))
             if operation["op"] in {"add", "replace", "test"} and "value" not in operation:
                 raise APIError("invalid_patch", "patch operation requires value", 400)
-            if "value" in operation: _json_safe(operation["value"])
+            if "value" in operation:
+                _json_safe(operation["value"])
             if segments[0] == "properties" and segments[1] in existing.get("properties", {}):
                 # A pre-existing key is host-owned unless this module owns it
                 # (same rule as manifest admission: exactly module_id or
                 # module_id + "_"). Owned keys stay rewritable across cycles;
                 # anything else is never grantable, so it stays frozen.
-                owned = segments[1] == manifest.module_id or segments[1].startswith(f"{manifest.module_id}_")
+                owned = (segments[1] == manifest.module_id
+                         or segments[1].startswith(f"{manifest.module_id}_"))
                 if not owned:
-                    raise APIError("forbidden_path", "modules cannot overwrite host-owned properties", 403, pointer=operation.get("path"))
+                    raise APIError(
+                        "forbidden_path", "modules cannot overwrite host-owned properties",
+                        403, pointer=operation.get("path"))
             destination.append(deepcopy(dict(operation)))
 
     def stage_alert(self, module_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -244,9 +299,12 @@ class CTAMTransactionService:
             self._require_open(tx)
             if not isinstance(payload, Mapping) or payload.get("source") != self.manifests[module_id].name:
                 raise APIError("invalid_patch", "alert source must be the caller's display name", 400)
-            if str(payload.get("cell_id")) not in self.cells or not payload.get("id") or not payload.get("geometry"):
-                raise APIError("invalid_patch", "alert must identify an active cell, id, and geometry", 400)
-            _json_safe(dict(payload)); tx.alerts.append(deepcopy(dict(payload)))
+            if (str(payload.get("cell_id")) not in self.cells
+                    or not payload.get("id") or not payload.get("geometry")):
+                raise APIError(
+                    "invalid_patch", "alert must identify an active cell, id, and geometry", 400)
+            _json_safe(dict(payload))
+            tx.alerts.append(deepcopy(dict(payload)))
             return {"staged_alerts": len(tx.alerts)}
 
     def stage_route(self, module_id: str, route_id: str, payload: Any) -> dict[str, Any]:
@@ -259,9 +317,14 @@ class CTAMTransactionService:
             if route_id not in declared:
                 raise APIError("route_not_declared", "route is not declared by the caller's manifest", 403)
             candidate, byte_count = _json_payload(payload)
-            existing_bytes = sum(len(json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8")) for key, value in tx.staged_routes.items() if key != route_id)
+            existing_bytes = sum(
+                len(json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8"))
+                for key, value in tx.staged_routes.items() if key != route_id)
             if existing_bytes + byte_count > MAX_PUBLIC_ROUTE_TOTAL_BYTES:
-                raise APIError("request_too_large", "staged routes exceed the per-module aggregate limit", 413, limit=MAX_PUBLIC_ROUTE_TOTAL_BYTES)
+                raise APIError(
+                    "request_too_large",
+                    "staged routes exceed the per-module aggregate limit",
+                    413, limit=MAX_PUBLIC_ROUTE_TOTAL_BYTES)
             tx.staged_routes[route_id] = candidate
             return {"route_id": route_id, "bytes": byte_count}
 
@@ -273,46 +336,103 @@ class CTAMTransactionService:
         tx = self._transaction(module_id)
         cell_ops = sum(map(len, tx.staged_cells.values()))
         history_ops = sum(map(len, tx.staged_history.values()))
-        state = "sealed" if tx.sealed else "abandoned" if tx.abandoned else "open"
-        route_bytes = sum(len(json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8")) for value in tx.staged_routes.values())
-        return {"transaction_id": tx.transaction_id, "module_id": module_id, "state": state, "staged": {"stormcell_operations": cell_ops, "history_operations": history_ops, "alerts": len(tx.alerts), "routes": len(tx.staged_routes), "route_bytes": route_bytes, "cells_touched": sorted({int(key) if key.isdigit() else key for key in (*tx.staged_cells, *(key for key, _ in tx.staged_history))}, key=str), "bytes": len(json.dumps([*tx.staged_cells.values(), *tx.staged_history.values(), tx.alerts], allow_nan=False, default=str).encode()) + route_bytes}, "conflicts": [], "commit_id": tx.commit_result.get("commit_id") if tx.commit_result else None, "idempotency_key": tx.commit_result.get("idempotency_key") if tx.commit_result else None, "revisions": {"stormcells.current": max(self.cell_revisions.values(), default=0), "cells.history": max(self.history_revisions.values(), default=0)}}
+        if tx.sealed:
+            state = "sealed"
+        elif tx.abandoned:
+            state = "abandoned"
+        else:
+            state = "open"
+        route_bytes = sum(
+            len(json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8"))
+            for value in tx.staged_routes.values())
+        touched_keys = (
+            *tx.staged_cells,
+            *(key for key, _ in tx.staged_history),
+        )
+        cells_touched = sorted(
+            {int(key) if key.isdigit() else key for key in touched_keys}, key=str)
+        staged_bytes = len(json.dumps(
+            [*tx.staged_cells.values(), *tx.staged_history.values(), tx.alerts],
+            allow_nan=False, default=str).encode()) + route_bytes
+        commit_result = tx.commit_result or {}
+        return {
+            "transaction_id": tx.transaction_id,
+            "module_id": module_id,
+            "state": state,
+            "staged": {
+                "stormcell_operations": cell_ops,
+                "history_operations": history_ops,
+                "alerts": len(tx.alerts),
+                "routes": len(tx.staged_routes),
+                "route_bytes": route_bytes,
+                "cells_touched": cells_touched,
+                "bytes": staged_bytes,
+            },
+            "conflicts": [],
+            "commit_id": commit_result.get("commit_id"),
+            "idempotency_key": commit_result.get("idempotency_key"),
+            "revisions": {
+                "stormcells.current": max(self.cell_revisions.values(), default=0),
+                "cells.history": max(self.history_revisions.values(), default=0),
+            },
+        }
 
     def abandon(self, module_id: str) -> dict[str, Any]:
         with self._lock:
             tx = self._transaction(module_id)
             if tx.sealed or tx.abandoned:
                 raise APIError("transaction_sealed", "transaction is already sealed", 409)
-            tx.staged_cells.clear(); tx.staged_history.clear(); tx.alerts.clear(); tx.staged_routes.clear(); tx.abandoned = True
+            tx.staged_cells.clear()
+            tx.staged_history.clear()
+            tx.alerts.clear()
+            tx.staged_routes.clear()
+            tx.abandoned = True
             return self._transaction_snapshot(module_id)
 
     def validate(self, module_id: str) -> dict[str, Any]:
         with self._lock:
             tx = self._transaction(module_id)
-            for cell_id, operations in tx.staged_cells.items(): self._apply(self.cells[cell_id], operations)
+            for cell_id, operations in tx.staged_cells.items():
+                self._apply(self.cells[cell_id], operations)
             for (cell_id, timestamp), operations in tx.staged_history.items():
-                entry = next(item for item in self.histories[cell_id] if str(item.get("timestamp")) == timestamp)
+                entry = next(
+                    item for item in self.histories[cell_id]
+                    if str(item.get("timestamp")) == timestamp)
                 self._apply(entry, operations)
             return self._transaction_snapshot(module_id)
 
     def commit(self, module_id: str, *, idempotency_key: str | None = None) -> dict[str, Any]:
         with self._lock:
             tx = self._transaction(module_id)
-            if tx.sealed: return self._transaction_snapshot(module_id)
+            if tx.sealed:
+                return self._transaction_snapshot(module_id)
             self.validate(module_id)
             for cell_id, operations in tx.staged_cells.items():
-                self.cells[cell_id] = self._apply(self.cells[cell_id], operations); self.cell_revisions[cell_id] += 1
+                self.cells[cell_id] = self._apply(self.cells[cell_id], operations)
+                self.cell_revisions[cell_id] += 1
             for (cell_id, timestamp), operations in tx.staged_history.items():
                 history = self.histories[cell_id]
-                index = next(index for index, item in enumerate(history) if str(item.get("timestamp")) == timestamp)
-                history[index] = self._apply(history[index], operations); self.history_revisions[cell_id] += 1
+                index = next(
+                    index for index, item in enumerate(history)
+                    if str(item.get("timestamp")) == timestamp)
+                history[index] = self._apply(history[index], operations)
+                self.history_revisions[cell_id] += 1
             tx.sealed = True
-            tx.commit_result = {"commit_id": f"commit_{uuid.uuid4().hex}", "idempotency_key": idempotency_key}
+            tx.commit_result = {
+                "commit_id": f"commit_{uuid.uuid4().hex}",
+                "idempotency_key": idempotency_key,
+            }
             return self._transaction_snapshot(module_id)
 
     def committed_alerts(self) -> list[dict[str, Any]]:
         """Alerts eligible for host publication; unsealed work stays private."""
         with self._lock:
-            return [deepcopy(alert) for tx in self.transactions.values() if tx.sealed for alert in tx.alerts]
+            return [
+                deepcopy(alert)
+                for tx in self.transactions.values()
+                if tx.sealed
+                for alert in tx.alerts
+            ]
 
     def committed_routes(self) -> dict[str, dict[str, Any]]:
         """Committed route payloads keyed by authenticated module and route id."""
@@ -327,11 +447,19 @@ class CTAMTransactionService:
     def _apply(cell: dict[str, Any], operations: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         candidate = deepcopy(cell)
         for operation in operations:
-            parent, key = _resolve_parent(candidate, _segments(operation["path"]), create=operation["op"] == "add")
+            parent, key = _resolve_parent(
+                candidate, _segments(operation["path"]), create=operation["op"] == "add")
             if operation["op"] == "test":
-                if parent.get(key, object()) != operation["value"]: raise APIError("conflict", "patch test operation failed", 409, pointer=operation["path"])
+                if parent.get(key, object()) != operation["value"]:
+                    raise APIError(
+                        "conflict", "patch test operation failed", 409,
+                        pointer=operation["path"])
             elif operation["op"] == "replace":
-                if key not in parent: raise APIError("invalid_patch", "replace target does not exist", 400, pointer=operation["path"])
+                if key not in parent:
+                    raise APIError(
+                        "invalid_patch", "replace target does not exist", 400,
+                        pointer=operation["path"])
                 parent[key] = deepcopy(operation["value"])
-            else: parent[key] = deepcopy(operation["value"])
+            else:
+                parent[key] = deepcopy(operation["value"])
         return candidate

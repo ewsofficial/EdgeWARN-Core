@@ -16,7 +16,81 @@ import struct
 
 from . import MODEL_VERSION
 from .database import StormProbRepository
-from .features import CURRENT_FEATURE_ORDER, MISSING_THRESHOLD, feature_order_checksum
+from .features import (
+    CURRENT_FEATURE_ORDER,
+    MISSING_THRESHOLD,
+    N_CURRENT,
+    feature_order_checksum,
+)
+
+
+def _inspect_rows(rows, maximum_source_age_hours: float):
+    counts = Counter()
+    values: dict[str, list[float]] = {name: [] for name in CURRENT_FEATURE_ORDER}
+    freshness: Counter = Counter()
+    bad_order = 0
+    for row in rows:
+        if row["order_checksum"] != feature_order_checksum():
+            bad_order += 1
+            continue
+        vector = struct.unpack(f"<{N_CURRENT}f", row["values_f32"])
+        for name, value in zip(CURRENT_FEATURE_ORDER, vector):
+            if value <= MISSING_THRESHOLD:
+                counts[name] += 1
+            else:
+                values[name].append(float(value))
+        _record_freshness(row, freshness, maximum_source_age_hours)
+    return counts, values, freshness, bad_order
+
+
+def _record_freshness(row, freshness: Counter, maximum_source_age_hours: float) -> None:
+    analysis = datetime.fromisoformat(row["analysis_time"])
+    for family, source in json.loads(row["source_times_json"]).items():
+        if source is None:
+            freshness[f"absent:{family}"] += 1
+            continue
+        try:
+            source_time = datetime.fromisoformat(str(source).replace("Z", "+00:00"))
+        except ValueError:
+            freshness[f"corrupt:{family}"] += 1
+            continue
+        if source_time.tzinfo is None:
+            source_time = source_time.replace(tzinfo=timezone.utc)
+        age_hours = (analysis - source_time).total_seconds() / 3600
+        if age_hours < -120 / 3600:
+            freshness[f"future:{family}"] += 1
+        elif age_hours > maximum_source_age_hours:
+            freshness[f"stale:{family}"] += 1
+
+
+def _forecast_metrics(forecasts):
+    forecast_status = Counter(
+        f"{row['lead_minutes']}:{row['status']}" for row in forecasts)
+    durations = []
+    for row in forecasts:
+        if row["lead_minutes"] != 15:
+            continue
+        metadata = json.loads(row["metadata_json"])
+        if "inference_duration_ms" in metadata:
+            durations.append(float(metadata["inference_duration_ms"]))
+    return forecast_status, durations
+
+
+def _failure_list(total: int, bad_order: int, forecasts,
+                  missing: dict[str, float], freshness: Counter,
+                  maximum_missing_fraction: float) -> list[str]:
+    failures = ["no-observations"] if not total else []
+    if bad_order:
+        failures.append(f"feature-order-mismatch:{bad_order}")
+    if not any(row["status"] == "ok" for row in forecasts):
+        failures.append("no-successful-forecasts")
+    failures.extend(
+        f"systematic-missing:{name}" for name, rate in missing.items()
+        if rate > maximum_missing_fraction)
+    failures.extend(
+        f"source-{issue}" for issue in sorted(freshness)
+        if issue.startswith(("future:", "stale:", "corrupt:")))
+    return failures
 
 
 def audit(repository: StormProbRepository, *, cycle_limit: int = 20,
@@ -43,67 +117,39 @@ def audit(repository: StormProbRepository, *, cycle_limit: int = 20,
         forecasts = db.execute(f"""SELECT lead_minutes,status,metadata_json FROM forecasts
             WHERE cycle_id IN ({placeholders}) AND model_version=?""",
             [*(row[0] for row in cycles), MODEL_VERSION]).fetchall()
-    counts = Counter()
-    values = {name: [] for name in CURRENT_FEATURE_ORDER}
-    freshness = Counter()
-    bad_order = 0
-    for row in rows:
-        if row["order_checksum"] != feature_order_checksum():
-            bad_order += 1
-            continue
-        vector = struct.unpack("<135f", row["values_f32"])
-        for name, value in zip(CURRENT_FEATURE_ORDER, vector):
-            if value <= MISSING_THRESHOLD:
-                counts[name] += 1
-            else:
-                values[name].append(float(value))
-        analysis = datetime.fromisoformat(row["analysis_time"])
-        for family, source in json.loads(row["source_times_json"]).items():
-            if source is None:
-                freshness[f"absent:{family}"] += 1
-                continue
-            try:
-                source_time = datetime.fromisoformat(str(source).replace("Z", "+00:00"))
-            except ValueError:
-                freshness[f"corrupt:{family}"] += 1
-                continue
-            if source_time.tzinfo is None:
-                source_time = source_time.replace(tzinfo=timezone.utc)
-            age_hours = (analysis - source_time).total_seconds() / 3600
-            if age_hours < -120 / 3600:
-                freshness[f"future:{family}"] += 1
-            elif age_hours > maximum_source_age_hours:
-                freshness[f"stale:{family}"] += 1
+
+    counts, values, freshness, bad_order = _inspect_rows(rows, maximum_source_age_hours)
     total = len(rows)
-    forecast_status = Counter(f"{row['lead_minutes']}:{row['status']}" for row in forecasts)
-    durations = [float(json.loads(row["metadata_json"])["inference_duration_ms"])
-                 for row in forecasts if row["lead_minutes"] == 15
-                 and "inference_duration_ms" in json.loads(row["metadata_json"])]
-    missing = {name: round(counts[name] / total, 4) for name in CURRENT_FEATURE_ORDER} if total else {}
-    failures = (["no-observations"] if not total else [])
-    if bad_order:
-        failures.append(f"feature-order-mismatch:{bad_order}")
-    if not any(row["status"] == "ok" for row in forecasts):
-        failures.append("no-successful-forecasts")
-    failures.extend(f"systematic-missing:{name}" for name, rate in missing.items()
-                    if rate > maximum_missing_fraction)
-    failures.extend(f"source-{issue}" for issue in sorted(freshness)
-                    if issue.startswith(("future:", "stale:", "corrupt:")))
-    return {"cycles": len(cycles), "observations": total,
-            "inference_ready": sum(bool(row["inference_ready"]) for row in rows),
-            "feature_order_checksum": feature_order_checksum(),
-            "missing_fraction": missing,
-            "distribution": {name: {"count": len(sample),
-                                     "median": statistics.median(sample) if sample else None,
-                                     "minimum": min(sample) if sample else None,
-                                     "maximum": max(sample) if sample else None}
-                             for name, sample in values.items()},
-            "source_issues": dict(freshness), "passed": not failures,
-            "forecast_status": dict(forecast_status),
-            "inference_duration_ms": {"count": len(durations),
-                                      "maximum": max(durations) if durations else None,
-                                      "median": statistics.median(durations) if durations else None},
-            "failures": failures}
+    forecast_status, durations = _forecast_metrics(forecasts)
+    missing = ({name: round(counts[name] / total, 4)
+                for name in CURRENT_FEATURE_ORDER} if total else {})
+    failures = _failure_list(
+        total, bad_order, forecasts, missing, freshness, maximum_missing_fraction)
+    return {
+        "cycles": len(cycles),
+        "observations": total,
+        "inference_ready": sum(bool(row["inference_ready"]) for row in rows),
+        "feature_order_checksum": feature_order_checksum(),
+        "missing_fraction": missing,
+        "distribution": {
+            name: {
+                "count": len(sample),
+                "median": statistics.median(sample) if sample else None,
+                "minimum": min(sample) if sample else None,
+                "maximum": max(sample) if sample else None,
+            }
+            for name, sample in values.items()
+        },
+        "source_issues": dict(freshness),
+        "passed": not failures,
+        "forecast_status": dict(forecast_status),
+        "inference_duration_ms": {
+            "count": len(durations),
+            "maximum": max(durations) if durations else None,
+            "median": statistics.median(durations) if durations else None,
+        },
+        "failures": failures,
+    }
 
 
 def main() -> int:

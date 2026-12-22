@@ -230,7 +230,7 @@ def _unknown_selector_message(raw: str) -> str:
     )
 
 
-def _catalog_products(family: str) -> frozenset[str]:
+def product_catalog(family: str) -> frozenset[str]:
     if family == "mrms":
         from common.ingest.mrms.config import get_mrms_modifiers, get_registry
 
@@ -647,53 +647,8 @@ def _require_requires(raw: dict) -> tuple[ModuleRequirement, ...]:
             )
         selector = parse_selector(block["selector"])
         required = _require_bool(block, "required", default=True)
-
-        max_age = block.get("max_age_seconds")
-        if max_age is not None:
-            if isinstance(max_age, bool) or not isinstance(max_age, (int, float)):
-                raise ManifestError(
-                    f"requires block {index} 'max_age_seconds' must be a positive "
-                    f"number of seconds, got {max_age!r}"
-                )
-            if max_age <= 0:
-                raise ManifestError(
-                    f"requires block {index} 'max_age_seconds' is {max_age}; it "
-                    f"must be greater than zero"
-                )
-            if selector.kind != "input":
-                raise ManifestError(
-                    f"requires block {index} sets 'max_age_seconds' on selector "
-                    f"{selector.raw!r}, but freshness only applies to an "
-                    f"'input:...' selector; host-owned artifacts are always the "
-                    f"current cycle's. Remove the key."
-                )
-            max_age = float(max_age)
-
-        min_history = block.get("min_history_entries")
-        if min_history is not None:
-            if not _is_int(min_history):
-                raise ManifestError(
-                    f"requires block {index} 'min_history_entries' must be a whole "
-                    f"number, got {min_history!r}"
-                )
-            if min_history < 1:
-                raise ManifestError(
-                    f"requires block {index} 'min_history_entries' is "
-                    f"{min_history}; it must be at least 1"
-                )
-            if min_history > MAX_HISTORY_WINDOW:
-                raise ManifestError(
-                    f"requires block {index} 'min_history_entries' is "
-                    f"{min_history}, above the maximum history read window of "
-                    f"{MAX_HISTORY_WINDOW}; no read could ever satisfy it"
-                )
-            if selector.kind != "cell_history":
-                raise ManifestError(
-                    f"requires block {index} sets 'min_history_entries' on selector "
-                    f"{selector.raw!r}, but it only applies to 'cells.history'. "
-                    f"Remove the key."
-                )
-
+        max_age = _require_max_age(block, index, selector)
+        min_history = _require_min_history(block, index, selector)
         parsed.append(
             ModuleRequirement(
                 selector=selector,
@@ -703,6 +658,59 @@ def _require_requires(raw: dict) -> tuple[ModuleRequirement, ...]:
             )
         )
     return tuple(parsed)
+
+
+def _require_max_age(block: dict, index: int, selector: Selector) -> float | None:
+    max_age = block.get("max_age_seconds")
+    if max_age is None:
+        return None
+    if isinstance(max_age, bool) or not isinstance(max_age, (int, float)):
+        raise ManifestError(
+            f"requires block {index} 'max_age_seconds' must be a positive "
+            f"number of seconds, got {max_age!r}"
+        )
+    if max_age <= 0:
+        raise ManifestError(
+            f"requires block {index} 'max_age_seconds' is {max_age}; it "
+            f"must be greater than zero"
+        )
+    if selector.kind != "input":
+        raise ManifestError(
+            f"requires block {index} sets 'max_age_seconds' on selector "
+            f"{selector.raw!r}, but freshness only applies to an "
+            f"'input:...' selector; host-owned artifacts are always the "
+            f"current cycle's. Remove the key."
+        )
+    return float(max_age)
+
+
+def _require_min_history(block: dict, index: int, selector: Selector) -> int | None:
+    min_history = block.get("min_history_entries")
+    if min_history is None:
+        return None
+    if not _is_int(min_history):
+        raise ManifestError(
+            f"requires block {index} 'min_history_entries' must be a whole "
+            f"number, got {min_history!r}"
+        )
+    if min_history < 1:
+        raise ManifestError(
+            f"requires block {index} 'min_history_entries' is "
+            f"{min_history}; it must be at least 1"
+        )
+    if min_history > MAX_HISTORY_WINDOW:
+        raise ManifestError(
+            f"requires block {index} 'min_history_entries' is "
+            f"{min_history}, above the maximum history read window of "
+            f"{MAX_HISTORY_WINDOW}; no read could ever satisfy it"
+        )
+    if selector.kind != "cell_history":
+        raise ManifestError(
+            f"requires block {index} sets 'min_history_entries' on selector "
+            f"{selector.raw!r}, but it only applies to 'cells.history'. "
+            f"Remove the key."
+        )
+    return min_history
 
 
 def _require_writes(raw: dict, module_id: str, name: str) -> tuple[ModuleWrite, ...]:
@@ -759,6 +767,12 @@ def validate_write_pointer(
     the retired Phase 0 findings, section 10
     (``git show 93bbcc0e^:plans/modular-ctam-phase0-findings.md``).
     """
+    segments = _decode_write_segments(resource, pointer)
+    _validate_write_ownership(resource, pointer, segments, module_id=module_id, name=name)
+    return tuple(segments)
+
+
+def _decode_write_segments(resource: str, pointer: str) -> list[str]:
     prefix = POINTER_PREFIXES[resource]
     if not pointer.startswith(prefix + "/"):
         raise ManifestError(
@@ -767,7 +781,6 @@ def validate_write_pointer(
             f"one '*' for the entry"
         )
     remainder = pointer[len(prefix):]
-
     raw_segments = remainder.split("/")[1:]
     segments: list[str] = []
     for position, raw_segment in enumerate(raw_segments):
@@ -783,7 +796,12 @@ def validate_write_pointer(
                     f"control character; remove it"
                 )
         segments.append(_unescape_pointer_segment(pointer, raw_segment))
+    return segments
 
+
+def _validate_write_ownership(
+    resource: str, pointer: str, segments: list[str], *, module_id: str, name: str
+) -> None:
     container = segments[0]
     if container not in OWNED_CONTAINERS:
         raise ManifestError(
@@ -798,7 +816,6 @@ def validate_write_pointer(
             f"itself; name a key inside it, because a module must not be able to "
             f"replace or clear a container shared with other modules"
         )
-
     owned = segments[1]
     if owned in RESERVED_OUTPUT_KEYS:
         raise ManifestError(
@@ -813,15 +830,13 @@ def validate_write_pointer(
                 f"its 'id'). A '..' or any other segment here is a literal key "
                 f"name, not a parent reference, so it is simply not the owner's key."
             )
-    else:
-        if owned != module_id and not owned.startswith(f"{module_id}_"):
-            raise ManifestError(
-                f"json_pointer {pointer!r} names {owned!r} under 'properties', but "
-                f"a flat scalar must be exactly {module_id!r} or start with "
-                f"'{module_id}_'. A '..' or any other segment here is a literal key "
-                f"name, not a parent reference, so it is simply not the owner's key."
-            )
-    return tuple(segments)
+    elif owned != module_id and not owned.startswith(f"{module_id}_"):
+        raise ManifestError(
+            f"json_pointer {pointer!r} names {owned!r} under 'properties', but "
+            f"a flat scalar must be exactly {module_id!r} or start with "
+            f"'{module_id}_'. A '..' or any other segment here is a literal key "
+            f"name, not a parent reference, so it is simply not the owner's key."
+        )
 
 
 def _unescape_pointer_segment(pointer: str, segment: str) -> str:

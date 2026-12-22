@@ -202,7 +202,10 @@ def test_reacquired_cell_allows_predicted_history_but_rejects_bad_observed_histo
                 "lineage": {"tracking_mode": "predicted"}}]
     repository = SimpleNamespace(model_inputs=lambda *a, **kw: {"history_mask": [True]},
                                  feature_history=lambda *a, **kw: history)
-    service = SimpleNamespace(repository=repository, preload_previous_alerts=lambda ids: None)
+    service = builtins.StormProbCycleService.__new__(builtins.StormProbCycleService)
+    service.repository = repository
+    service._previous_alerts = None
+    service.preload_previous_alerts = lambda ids: None
 
     class Adapter:
         name = "StormProb"

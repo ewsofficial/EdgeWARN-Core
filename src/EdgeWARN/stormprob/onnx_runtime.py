@@ -8,19 +8,21 @@ from __future__ import annotations
 from functools import lru_cache
 import hashlib
 import json
+import logging
 import time
 from pathlib import Path
 
 import numpy as np
 
 BATCH_SIZE = 128
+_LOG = logging.getLogger(__name__)
 
 
 class ModelUnavailable(RuntimeError):
     """A graph, operator, hash, or execution provider is unavailable."""
 
 
-def _hash(path: Path) -> str:
+def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as source:
         for chunk in iter(lambda: source.read(1 << 20), b""):
@@ -50,7 +52,7 @@ def load_sessions(model_dir: str | Path, manifest_path: str | Path,
     for key in ("radial", "motion"):
         info = assets[key]
         path = Path(model_dir) / info["file"]
-        if not path.is_file() or _hash(path) != info["sha256"]:
+        if not path.is_file() or file_sha256(path) != info["sha256"]:
             raise ModelUnavailable(f"Missing or hash-mismatched StormProb {key} graph: {path}")
         try:
             session = ort.InferenceSession(str(path), sess_options=options, providers=[provider])
@@ -94,11 +96,7 @@ def infer_pair(radial_session, motion_session, *, radial_history, statistics_his
             ("current_features", "trajectory_sequence", "trajectory_mask")})
     except Exception as exc:
         raise ModelUnavailable(f"StormProb ONNX inference failed: {exc}") from exc
-    finally:
-        print(
-            "[StormProb] infer_pair elapsed="
-            f"{time.perf_counter() - inference_started:.3f}s"
-        )
+    _LOG.debug("StormProb infer_pair elapsed=%.3fs", time.perf_counter() - inference_started)
     outputs = {"coefficient_mean": mean, "coefficient_log_std": log_std,
                "centroid_offset_km": offset, "centroid_cholesky": cholesky,
                "residual_motion_mps": residual}

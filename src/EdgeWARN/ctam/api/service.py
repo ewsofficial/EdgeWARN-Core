@@ -148,43 +148,43 @@ class CTAMReadService:
         revision = self.transactions.cell_revisions.get(str(cell_id), 0) if self.transactions else 0
         return {"revision": revision, "cell": deepcopy(cell)}
 
+    def _require_transactions(self) -> CTAMTransactionService:
+        if self.transactions is None:
+            raise APIError("unavailable", "mutations are not enabled for this cycle", 409)
+        return self.transactions
+
     def stage_stormcell(self, module_id: str, cell_id: str, *, revision: int, operations: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        if self.transactions is None: raise APIError("unavailable", "mutations are not enabled for this cycle", 409)
-        return self.transactions.stage_cell(module_id, str(cell_id), revision=revision, operations=operations)
+        return self._require_transactions().stage_cell(
+            module_id, str(cell_id), revision=revision, operations=operations)
 
     def stage_history(self, module_id: str, cell_id: str, timestamp: str, *, revision: int, operations: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        if self.transactions is None: raise APIError("unavailable", "mutations are not enabled for this cycle", 409)
-        return self.transactions.stage_history(module_id, str(cell_id), timestamp, revision=revision, operations=operations)
+        return self._require_transactions().stage_history(
+            module_id, str(cell_id), timestamp, revision=revision, operations=operations)
 
     def transaction(self, module_id: str) -> dict[str, Any]:
-        if self.transactions is None: raise APIError("unavailable", "mutations are not enabled for this cycle", 409)
-        return self.transactions.transaction(module_id)
+        return self._require_transactions().transaction(module_id)
 
     def validate_transaction(self, module_id: str) -> dict[str, Any]:
-        if self.transactions is None: raise APIError("unavailable", "mutations are not enabled for this cycle", 409)
-        return self.transactions.validate(module_id)
+        return self._require_transactions().validate(module_id)
 
     def abandon_transaction(self, module_id: str) -> dict[str, Any]:
-        if self.transactions is None: raise APIError("unavailable", "mutations are not enabled for this cycle", 409)
-        return self.transactions.abandon(module_id)
+        return self._require_transactions().abandon(module_id)
 
     def commit_transaction(self, module_id: str, *, idempotency_key: str | None) -> dict[str, Any]:
-        if self.transactions is None: raise APIError("unavailable", "mutations are not enabled for this cycle", 409)
+        transactions = self._require_transactions()
         if self.contract_violations(module_id):
             raise APIError(
                 "requirement_unmet",
                 "module attempted undeclared input access; add its selector to [[requires]] and restart",
                 403,
             )
-        return self.transactions.commit(module_id, idempotency_key=idempotency_key)
+        return transactions.commit(module_id, idempotency_key=idempotency_key)
 
     def stage_alert(self, module_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
-        if self.transactions is None: raise APIError("unavailable", "mutations are not enabled for this cycle", 409)
-        return self.transactions.stage_alert(module_id, payload)
+        return self._require_transactions().stage_alert(module_id, payload)
 
     def stage_route(self, module_id: str, route_id: str, payload: Any) -> dict[str, Any]:
-        if self.transactions is None: raise APIError("unavailable", "mutations are not enabled for this cycle", 409)
-        return self.transactions.stage_route(module_id, route_id, payload)
+        return self._require_transactions().stage_route(module_id, route_id, payload)
 
     def history(self, module_id: str, cell_id: str, *, limit: int = DEFAULT_HISTORY_WINDOW, since: str | None = None) -> dict[str, Any]:
         if limit < 1:
