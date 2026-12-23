@@ -104,7 +104,7 @@ optional `nws_zones_seed` build context. The image copies it into
 
 ```bash
 docker buildx build --load --build-context nws_zones_seed=assets/nws_zones \
-  -t edgewarn:3.2.0 .
+  -t edgewarn:3.2.1 .
 ```
 
 Without that context the build still syncs from weather.gov and fails when no
