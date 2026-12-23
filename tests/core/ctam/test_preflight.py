@@ -259,7 +259,7 @@ def test_stormprob_disable_keeps_external_execution_and_enabled_failure_stops_it
 
     def external(cells, *_args, **_kwargs):
         external_calls.append(True)
-        return cells, ('external',), (), {}
+        return cells, ('external',), (), {}, {}
 
     monkeypatch.setattr(runner, '_run_external_modules', external)
     moment = datetime(2026, 8, 5, 12, tzinfo=timezone.utc)
