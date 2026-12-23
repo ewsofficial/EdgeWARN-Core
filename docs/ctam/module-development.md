@@ -72,6 +72,13 @@ warning. A later release will answer 400.
 If a run fails, Core keeps the last committed description, also when the module's
 version has changed. `meta.moduleVersion` names the version that produced it.
 
+### Grid layers
+
+A `grid` layer names a `[[grids]]` entry of the same manifest and needs `units`,
+which may be empty text. Name a website colormap with `{"ref": "..."}`, or give
+inline `thresholds` for a scale the website does not have. Use `nearest`
+resampling for categories. [grids.md](grids.md) explains how to publish the grid.
+
 ### GeoJSON layers
 
 A `geojson` layer draws an ordinary public route, so it needs no extra Core

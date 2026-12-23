@@ -116,7 +116,9 @@ Reads `gui/NEXRAD`; `radarAvailability`; `radarField`; `listRadarSites`;
 Reads `data/ctam/public/registry.json`, `schema_version==1`, allowlisted ids,
 `href` exact, `available`; `modules/<id>/<route>.json`, `schema_version==1`,
 cycle ids, `publishedAt`, strict exact-key validation; `NOT_FOUND`→404,
-`INVALID_ARTIFACT`→503, `MODULE_ROUTE_UNAVAILABLE`→503.
+`INVALID_ARTIFACT`→503, `MODULE_ROUTE_UNAVAILABLE`→503. `listGridScans` and
+`getGrid` read `grids/<id>/<grid>/index.json` and `<timestamp>.bin.gz`; a missing
+index means the grid is not declared (404), whatever files remain.
 
 ### `services/serviceRegistry.js`
 

@@ -174,6 +174,19 @@ non-empty, `published_at` ISO. `available: false` or missing artifact → 503
 `MODULE_ROUTE_UNAVAILABLE`. Response `meta`:
 `{moduleId, moduleVersion, routeId, cycleId, publishedAt}`.
 
+### `ctam/public/grids/{moduleId}/{gridId}/index.json`
+
+Used by `GET /api/v3/modules/{moduleId}/grids/{gridId}`. `timestamps`
+`YYYYMMDD-HHMMSS`, `lastUpdated`. Written for every declared grid, also without
+files; missing index → 404.
+
+### `ctam/public/grids/{moduleId}/{gridId}/{timestamp}.bin.gz`
+
+Used by `GET /api/v3/modules/{moduleId}/grids/{gridId}/{timestamp}`. Binary
+`EWGRIDv1`: an 80-byte plain header, then one gzip stream of `uint8` or `int16`
+values. Despite its name the file is not itself a gzip file. Full contract:
+[CTAM grids](../ctam/grids.md).
+
 ## StormProb swept fields
 
 ### `stormprob/fields/field_index.json`

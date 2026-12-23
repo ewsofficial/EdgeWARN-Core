@@ -22,6 +22,8 @@ wire contract. Phase 2 implements the read endpoints: `/health`, `/cycle`,
 `modules`/`properties` paths; `POST /alerts` stages caller-owned alerts; and
 `PUT /routes/{routeId}` stages inert JSON only for a route declared by the
 authenticated module;
+`PUT /grids/{gridId}` stages one binary [grid](grids.md) for a declared grid, with a
+body limit of its own;
 the `/transaction` endpoints validate, seal idempotently, or abandon the
 module's private transaction. Staged work is never visible through the API or
 filesystem until the host validates and publishes the completed cycle.

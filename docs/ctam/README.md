@@ -16,7 +16,8 @@ externally.
 
 The former in-process `AnalysisModule`, registry, and grid-module conventions
 are retired. A grid analysis must use the cycle-scoped external API rather than
-returning an in-memory `_grid_outputs` object.
+returning an in-memory `_grid_outputs` object. It publishes its result as a
+[grid](grids.md).
 
 See [module-manifest.md](module-manifest.md) for discovery and declaration,
 [internal-api.md](internal-api.md) for the private loopback contract, and the

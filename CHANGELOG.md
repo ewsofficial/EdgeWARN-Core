@@ -11,6 +11,21 @@
 - **Action needed** for a module that already publishes other JSON on a route
   named `ui`: rename that route. A later release will reject the upload with 400.
 
+### Added: CTAM grids
+- A CTAM module can publish regular latitude/longitude grids, one `EWGRIDv1` file
+  per scan. It declares them with `[[grids]]`, encodes them with
+  `EdgeWARN.ctam.sdk.encode_grid()`, and uploads them with
+  `CTAMClient.register_grid()`. See [docs/ctam/grids.md](docs/ctam/grids.md) and
+  `examples/ctam_grid_module`.
+- API v3 `GET /api/v3/modules/{moduleId}/grids/{gridId}` lists the scans and
+  `/{timestamp}` serves a file. Grids expire with the storm snapshots.
+- StormProb's swept probability field is also published on the grid path, as
+  `stormprob` / `swept-probability`. `/api/v3/stormprob-fields` is unchanged.
+- Core logs a warning when external modules together take more than 30 seconds in
+  one cycle. It does not stop or skip any module.
+- The grid format is not stable yet: its size limits still need tests on the
+  production server and on a phone.
+
 ### Fixed
 - `GET /api/v3/modules/{moduleId}/{routeId}` no longer answers 503
   `INVALID_ARTIFACT` when a module's version changed and its next run failed. It

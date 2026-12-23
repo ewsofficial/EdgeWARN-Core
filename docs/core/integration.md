@@ -200,6 +200,10 @@ config. AzShear stats are independently always active.
 7. **Swept field** `EWSPv2U1` `data/stormprob/fields/stormprob_field_<cycle>.bin.gz`
    after all JSON replaced + StormProb committed; `field_index.json`;
    **field failure still publishes cycle**; `field_patch` never persisted.
+   Then **CTAM grids** `data/ctam/public/grids/<module>/<grid>/<cycle>.bin.gz` +
+   `index.json` (`EWGRIDv1`; committed module grids and the swept field re-wrapped
+   as `stormprob/swept-probability`); **grid failure still publishes cycle**. See
+   [CTAM grids](../ctam/grids.md).
 8. **API indexes once per cycle** inside publication; `stormcell_index.json`
    (`timestamps`,`lastUpdated`), `cell_index.json` (`cellIds`,`lastUpdated`),
    `field_index.json`; `mark_projection_published`. `data/stormcells`,
@@ -224,7 +228,7 @@ tracking requires successful 15-min; `geometry-failed` per lead `error`.**
   histories participate in cleanup even after SQLite pruning; tracking
   restarts fresh beyond retention.
 - **`detection.stormcell_cleanup_max_age_minutes` = 360**: `data/stormcells`
-  snapshot files by mtime; also `stormprob_field` retention age.
+  snapshot files by mtime; also `stormprob_field` and CTAM grid retention age.
 - **`api_index.stormprob_inactive_cell_max_age_minutes` = 20**: StormProb
   SQLite prune (see below); independent of cell-file retention; historical
   runs don't prune; skipped when StormProb/CTAM disabled; freed pages reused;
