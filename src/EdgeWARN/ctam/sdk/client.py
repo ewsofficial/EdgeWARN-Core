@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
+
+from .ui_description import UI_ROUTE_ID, ui_description_problems
+
+_LOG = logging.getLogger(__name__)
+# Core refused this one item. The transaction is still open, so a module can go
+# on to commit its cell data.
+_ITEM_REJECTED = frozenset({400, 403, 413})
+
+
+def _summary(problems):
+    return "; ".join(problems[:5]) + ("; ..." if len(problems) > 5 else "")
 
 
 class CTAMAPIError(RuntimeError):
@@ -130,5 +142,34 @@ class CTAMClient:
         return self._request("/alerts", method="POST", payload=payload)
 
     def register_route(self, route_id, payload):
+        if route_id == UI_ROUTE_ID:
+            # Upload anyway: this module may predate the reserved id. A display
+            # description belongs in register_ui(), which skips an invalid one.
+            problems = ui_description_problems(payload)
+            if problems:
+                _LOG.warning(
+                    "route 'ui' is reserved for a display description and a later "
+                    "Core will reject this payload: %s", _summary(problems))
         return self._request(
             "/routes/" + quote(str(route_id), safe=""), method="PUT", payload=payload)
+
+    def register_ui(self, description):
+        """Check the display description, then stage it on the ``ui`` route.
+
+        Returns ``None`` instead of raising when the description is invalid or
+        Core refuses it: the reason is logged, that item is skipped, and the
+        module can still commit its cell data.
+        """
+        problems = ui_description_problems(description)
+        if problems:
+            _LOG.warning("display description not uploaded: %s", _summary(problems))
+            return None
+        try:
+            return self.register_route(UI_ROUTE_ID, description)
+        except (TypeError, ValueError) as error:
+            _LOG.warning("display description not uploaded: %s", error)
+        except CTAMAPIError as error:
+            if error.status not in _ITEM_REJECTED:
+                raise
+            _LOG.warning("display description refused by Core: %s", error)
+        return None

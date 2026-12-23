@@ -13,6 +13,10 @@ timeout_seconds = 10
 id = "summary"
 description = "Latest example module summary"
 
+[[public_routes]]
+id = "ui"
+description = "Display description"
+
 [[requires]]
 selector = "stormcells.current"
 required = true

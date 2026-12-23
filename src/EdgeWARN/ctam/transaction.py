@@ -8,6 +8,7 @@ filesystem dependency so every caller uses the same rules.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import uuid
@@ -16,9 +17,13 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from .manifest import ModuleManifest, PUBLIC_ROUTE_ID_PATTERN
+from .display import description_problems
 from .limits import MAX_PUBLIC_ROUTE_DEPTH, MAX_PUBLIC_ROUTE_PAYLOAD_BYTES, MAX_PUBLIC_ROUTE_TOTAL_BYTES
 from .api.models import APIError
+from .sdk.ui_description import UI_ROUTE_ID
 
+_LOG = logging.getLogger(__name__)
+_MAX_LOGGED_PROBLEMS = 5
 _PATCH_OPS = frozenset({"add", "replace", "test"})
 _RESERVED_MODULE_KEYS = frozenset({"stormprob", "_grid_outputs"})
 
@@ -325,8 +330,24 @@ class CTAMTransactionService:
                     "request_too_large",
                     "staged routes exceed the per-module aggregate limit",
                     413, limit=MAX_PUBLIC_ROUTE_TOTAL_BYTES)
+            if route_id == UI_ROUTE_ID:
+                self._warn_about_description(module_id, candidate)
             tx.staged_routes[route_id] = candidate
             return {"route_id": route_id, "bytes": byte_count}
+
+    def _warn_about_description(self, module_id: str, description: Any) -> None:
+        """Report a bad display description without refusing it.
+
+        ``ui`` only recently became a reserved route id, so a module may still
+        publish unrelated JSON there. The next release answers 400 instead.
+        """
+        problems = description_problems(self.manifests[module_id], description)
+        if problems:
+            shown = "; ".join(problems[:_MAX_LOGGED_PROBLEMS])
+            _LOG.warning(
+                "CTAM module %r uploaded an invalid display description "
+                "(%d problem(s)); a later release will reject it: %s",
+                module_id, len(problems), shown)
 
     def transaction(self, module_id: str) -> dict[str, Any]:
         with self._lock:
