@@ -72,6 +72,23 @@ describe('CTAM public module routes phase 7', () => {
     expect(ok.body).toMatchObject({ data: { risk: 'elevated' }, meta: { moduleId: 'cellstats', routeId: 'summary', cycleId: '20260915-120000' } });
   });
 
+  it('serves the last committed payload after a version change whose next run failed', async () => {
+    // Core lists the new version and keeps the old payload; see
+    // tests/integration/test_ctam_public_routes.py. Every route the registry
+    // lists as available must answer 200, never 503 INVALID_ARTIFACT.
+    const modules = [{ ...mod('cellstats', [route('cellstats', 'ui')]), version: '1.1.0' }];
+    baseDir = await makeBase({ modules, payloads: { 'modules/cellstats/ui.json': wrapper('cellstats', 'ui', { schema: 1 }) } });
+    const { app } = await createApp({ env: { EDGEWARN_BASE_DIR: baseDir, RATE_LIMIT_MAX_SEC: '0', RATE_LIMIT_MAX_MIN: '0' }, argv: [] });
+    const [listed] = (await request(app).get('/api/v3/modules').expect(200)).body.data;
+    expect(listed.version).toBe('1.1.0');
+    for (const { href, available } of listed.routes) {
+      expect(available).toBe(true);
+      const response = await request(app).get(href).expect(200);
+      expect(response.body.data).toEqual({ schema: 1 });
+      expect(response.body.meta.moduleVersion).toBe('1.0.0');
+    }
+  });
+
   it('gates all three routes behind the EdgeWARN service', async () => {
     const modules = [mod('cellstats', [route('cellstats', 'summary')])];
     baseDir = await makeBase({ modules, payloads: { 'modules/cellstats/summary.json': wrapper('cellstats', 'summary') }, heartbeatService: null });

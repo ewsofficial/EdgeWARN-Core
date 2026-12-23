@@ -168,7 +168,8 @@ Missing registry → `data: []`; malformed → 503 `INVALID_ARTIFACT`.
 ### `ctam/public/modules/{moduleId}/{routeId}.json`
 
 Used by `GET /api/v3/modules/{moduleId}/{routeId}`. `schema_version == 1`,
-exact keys, `module_id`/`module_version`/`route_id` match, `cycle_id`
+exact keys, `module_id`/`route_id` match, `module_version` non-empty (it may be
+older than the registry's after a version change whose next run failed), `cycle_id`
 non-empty, `published_at` ISO. `available: false` or missing artifact → 503
 `MODULE_ROUTE_UNAVAILABLE`. Response `meta`:
 `{moduleId, moduleVersion, routeId, cycleId, publishedAt}`.

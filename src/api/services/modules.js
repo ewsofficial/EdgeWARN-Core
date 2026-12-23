@@ -55,7 +55,10 @@ export function createModulesService(repository) {
       let artifact;
       try { artifact = await repository.readJson('data', ['ctam', 'public', 'modules', module.id, `${route.id}.json`]); }
       catch (error) { if (error.code === 'NOT_FOUND') throw new ArtifactError('INVALID_ARTIFACT', 'Available module route artifact is missing', { cause: error }); throw error; }
-      if (!artifact || !hasOnlyKeys(artifact, ['schema_version', 'module_id', 'module_version', 'route_id', 'cycle_id', 'published_at', 'data']) || artifact.schema_version !== 1 || artifact.module_id !== module.id || artifact.module_version !== module.version || artifact.route_id !== route.id || typeof artifact.cycle_id !== 'string' || !artifact.cycle_id || typeof artifact.published_at !== 'string' || !Number.isFinite(Date.parse(artifact.published_at))) invalidArtifact('Malformed CTAM public route artifact');
+      // module_version may differ from the registry: Core keeps the last committed
+      // payload when a module's version changes and its next run fails. The
+      // response names the version that produced the data in meta.moduleVersion.
+      if (!artifact || !hasOnlyKeys(artifact, ['schema_version', 'module_id', 'module_version', 'route_id', 'cycle_id', 'published_at', 'data']) || artifact.schema_version !== 1 || artifact.module_id !== module.id || typeof artifact.module_version !== 'string' || !artifact.module_version || artifact.route_id !== route.id || typeof artifact.cycle_id !== 'string' || !artifact.cycle_id || typeof artifact.published_at !== 'string' || !Number.isFinite(Date.parse(artifact.published_at))) invalidArtifact('Malformed CTAM public route artifact');
       return { data: artifact.data, meta: { moduleId: artifact.module_id, moduleVersion: artifact.module_version, routeId: artifact.route_id, cycleId: artifact.cycle_id, publishedAt: artifact.published_at } };
     },
   };
