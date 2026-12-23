@@ -1,0 +1,124 @@
+{
+  "uint8": {
+    "validUnixMs": 1773777600000,
+    "dtype": "uint8",
+    "nodata": null,
+    "scale": 1.0,
+    "offset": 0.0,
+    "first_lat": 35.995,
+    "first_lon": -99.995,
+    "dlat": 0.01,
+    "dlon": 0.02,
+    "rows": 2,
+    "cols": 3,
+    "stored": [
+      [
+        0,
+        5,
+        10
+      ],
+      [
+        100,
+        200,
+        255
+      ]
+    ],
+    "displayed": [
+      [
+        0.0,
+        5.0,
+        10.0
+      ],
+      [
+        100.0,
+        200.0,
+        255.0
+      ]
+    ]
+  },
+  "uint8_scaled": {
+    "validUnixMs": 1773777600000,
+    "dtype": "uint8",
+    "nodata": 255,
+    "scale": 5.0,
+    "offset": 0.0,
+    "first_lat": 35.995,
+    "first_lon": -99.995,
+    "dlat": 0.01,
+    "dlon": 0.02,
+    "rows": 2,
+    "cols": 2,
+    "stored": [
+      [
+        0,
+        1
+      ],
+      [
+        20,
+        255
+      ]
+    ],
+    "displayed": [
+      [
+        0.0,
+        5.0
+      ],
+      [
+        100.0,
+        null
+      ]
+    ]
+  },
+  "int16_signed": {
+    "validUnixMs": 1773777600000,
+    "dtype": "int16",
+    "nodata": -32768,
+    "scale": 0.1,
+    "offset": -2.5,
+    "first_lat": 35.995,
+    "first_lon": -99.995,
+    "dlat": 0.01,
+    "dlon": 0.02,
+    "rows": 2,
+    "cols": 3,
+    "stored": [
+      [
+        -32768,
+        -300,
+        0
+      ],
+      [
+        1,
+        300,
+        32767
+      ]
+    ],
+    "displayed": [
+      [
+        null,
+        -32.5,
+        -2.5
+      ],
+      [
+        -2.4,
+        27.5,
+        3274.2000000000003
+      ]
+    ]
+  },
+  "empty": {
+    "validUnixMs": 1773777600000,
+    "dtype": "uint8",
+    "nodata": null,
+    "scale": 1.0,
+    "offset": 0.0,
+    "first_lat": 35.995,
+    "first_lon": -99.995,
+    "dlat": 0.01,
+    "dlon": 0.02,
+    "rows": 0,
+    "cols": 0,
+    "stored": [],
+    "displayed": []
+  }
+}

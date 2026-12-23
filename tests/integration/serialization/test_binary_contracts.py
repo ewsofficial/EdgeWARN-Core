@@ -62,7 +62,13 @@ class TestSharedFixtureInventory:
         generate_fixtures.build_all(tmp_path)
         fresh = (tmp_path / relative).read_bytes()
         committed = (FIXTURE_SERIALIZATION_DIR / relative).read_bytes()
-        if Path(relative).suffix == ".gz":
+        if relative.startswith("ewgrid/") and relative.endswith(".gz"):
+            # EWGRIDv1 keeps its 80-byte header outside the gzip stream.
+            assert committed[:80] == fresh[:80], relative
+            assert bool(committed[80:]) == bool(fresh[80:]), relative
+            if fresh[80:]:
+                assert gzip.decompress(committed[80:]) == gzip.decompress(fresh[80:]), relative
+        elif Path(relative).suffix == ".gz":
             assert gzip.decompress(committed) == gzip.decompress(fresh), relative
         else:
             assert committed == fresh, relative
