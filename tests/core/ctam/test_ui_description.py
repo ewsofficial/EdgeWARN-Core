@@ -231,3 +231,41 @@ def test_one_bad_description_leaves_other_modules_working(tmp_path, caplog):
     assert [r for r in caplog.records if "'broken'" in r.getMessage()]
     assert not [r for r in caplog.records if "'example_stats'" in r.getMessage()]
     assert runner.transactions.committed_routes()["example_stats"]["ui"]["schema"] == 1
+
+
+# --- GeoJSON layers use the existing JSON routes unchanged --------------------
+
+SHAPES = {
+    "Point": [-97.5, 35.2],
+    "MultiPoint": [[-97.5, 35.2], [-97.4, 35.3]],
+    "LineString": [[-97.5, 35.2], [-97.4, 35.3]],
+    "MultiLineString": [[[-97.5, 35.2], [-97.4, 35.3]]],
+    "Polygon": [[[-97.5, 35.2], [-97.4, 35.2], [-97.4, 35.3], [-97.5, 35.2]]],
+    "MultiPolygon": [[[[-97.5, 35.2], [-97.4, 35.2], [-97.4, 35.3], [-97.5, 35.2]]]],
+}
+
+
+def _collection(kind):
+    return {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"prob": 40},
+         "geometry": {"type": kind, "coordinates": SHAPES[kind]}}]}
+
+
+@pytest.mark.parametrize("kind", SHAPES)
+def test_every_supported_geometry_fits_an_existing_route(client, kind):
+    client.register_route("tracks", _collection(kind))
+    client.commit_transaction()
+    assert client.host.committed_routes()["hailnet"]["tracks"] == _collection(kind)
+
+
+def test_a_wrapped_multipolygon_exceeds_the_depth_limit(client):
+    with pytest.raises(CTAMAPIError) as excinfo:
+        client.register_route("tracks", {"collection": _collection("MultiPolygon")})
+    assert excinfo.value.status == 400
+
+
+def test_a_quiet_cycle_replaces_the_previous_shapes(client):
+    empty = {"type": "FeatureCollection", "features": []}
+    client.register_route("tracks", empty)
+    client.commit_transaction()
+    assert client.host.committed_routes()["hailnet"]["tracks"] == empty
