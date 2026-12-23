@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CTAM module display description",
+  "description": "The JSON a module publishes on its reserved 'ui' public route. Unknown fields are allowed and ignored, so that a later optional field does not invalidate a description on an older Core. The restricted keyword set of this directory cannot express six rules, which every checker must add in code: (1) at least one of 'cell' and 'layers' is present; (2) layer ids are unique; (3) a 'geojson' layer has 'route', and a 'grid' layer has 'grid' and 'units'; (4) the first number of a 'range' is below the second; (5) a colormap has 'ref' or 'thresholds'; (6) threshold values rise strictly. EdgeWARN.ctam.sdk.ui_description implements all of them, and tests/fixtures/ctam_ui/descriptions.json is the shared set of valid and invalid documents.",
+  "type": "object",
+  "required": [
+    "schema",
+    "title"
+  ],
+  "properties": {
+    "schema": {
+      "description": "Description format version.",
+      "type": "integer",
+      "const": 1
+    },
+    "title": {
+      "description": "Module name shown to people. Plain text.",
+      "type": "string",
+      "pattern": "^(?=.*\\S)[^\\x00-\\x1f\\x7f]{1,24}\\Z"
+    },
+    "hint": {
+      "description": "One line about the module. Plain text.",
+      "type": "string",
+      "pattern": "^[^\\x00-\\x1f\\x7f]{0,120}\\Z"
+    },
+    "cell": {
+      "description": "Values this module writes under its own modules.<Name> in each storm cell.",
+      "type": "object",
+      "required": [
+        "metrics"
+      ],
+      "properties": {
+        "metrics": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "label"
+            ],
+            "properties": {
+              "path": {
+                "description": "Keys below the module's own modules.<Name> object. The value there is a finite number, null, or absent.",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}\\Z"
+                }
+              },
+              "label": {
+                "type": "string",
+                "pattern": "^(?=.*\\S)[^\\x00-\\x1f\\x7f]{1,48}\\Z"
+              },
+              "units": {
+                "type": "string",
+                "pattern": "^[^\\x00-\\x1f\\x7f]{0,12}\\Z"
+              },
+              "decimals": {
+                "description": "Default 0.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
+              },
+              "range": {
+                "description": "Fixed graph axis, [low, high] with low below high.",
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number"
+                }
+              },
+              "tone": {
+                "description": "Default neutral.",
+                "enum": [
+                  "severe",
+                  "tornado",
+                  "hail",
+                  "wind",
+                  "accent",
+                  "violet",
+                  "amber",
+                  "rose",
+                  "neutral",
+                  "lightning",
+                  "rain"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "layers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "description": "Unique in this description, and public once released: it is part of the layer key ctam:<module id>:<layer id>.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}\\Z"
+          },
+          "kind": {
+            "enum": [
+              "geojson",
+              "grid"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "pattern": "^(?=.*\\S)[^\\x00-\\x1f\\x7f]{1,48}\\Z"
+          },
+          "description": {
+            "type": "string",
+            "pattern": "^[^\\x00-\\x1f\\x7f]{0,120}\\Z"
+          },
+          "route": {
+            "description": "Required for geojson layers: a public route of the same manifest, other than ui.",
+            "type": "string",
+            "pattern": "^(?!ui\\Z)[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\\Z"
+          },
+          "tone": {
+            "description": "For geojson layers. Default neutral.",
+            "enum": [
+              "severe",
+              "tornado",
+              "hail",
+              "wind",
+              "accent",
+              "violet",
+              "amber",
+              "rose",
+              "neutral",
+              "lightning",
+              "rain"
+            ]
+          },
+          "grid": {
+            "description": "Required for grid layers: a [[grids]] id of the same manifest.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}\\Z"
+          },
+          "units": {
+            "description": "Required for grid layers. Empty text for unitless values.",
+            "type": "string",
+            "pattern": "^[^\\x00-\\x1f\\x7f]{0,12}\\Z"
+          },
+          "resampling": {
+            "description": "For grid layers. Default nearest; categories must use nearest.",
+            "enum": [
+              "nearest",
+              "bilinear"
+            ]
+          },
+          "decimals": {
+            "description": "For the cursor readout of grid layers.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "colormap": {
+            "description": "For grid layers. Clients prefer valid inline thresholds over ref.",
+            "type": "object",
+            "properties": {
+              "ref": {
+                "description": "Exact name of a website colormap.",
+                "type": "string",
+                "pattern": "^(?=.*\\S)[^\\x00-\\x1f\\x7f]{1,128}\\Z"
+              },
+              "range": {
+                "description": "[low, high] with low below high.",
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number"
+                }
+              },
+              "interpolate": {
+                "type": "boolean"
+              },
+              "thresholds": {
+                "description": "Values rise strictly.",
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 256,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "value",
+                    "rgb"
+                  ],
+                  "properties": {
+                    "value": {
+                      "type": "number"
+                    },
+                    "rgb": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "items": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 255
+                      }
+                    },
+                    "alpha": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

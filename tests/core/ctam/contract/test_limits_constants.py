@@ -14,7 +14,7 @@ without changing the document is meant to fail here.
 The identifier constants have no table row -- they are protocol identity, not
 bounds -- so they are tied to the frozen Phase 0 schemas under
 ``docs/ctam/schema/`` instead. No schema file is added: the schema directory is
-asserted elsewhere to be an exact 7-item set.
+asserted elsewhere to be an exact set.
 """
 
 from __future__ import annotations

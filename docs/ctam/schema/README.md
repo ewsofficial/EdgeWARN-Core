@@ -18,6 +18,7 @@ for the OpenAPI examples and contract tests.
 | `patch-request.schema.json` | Staged patch operations | `PATCH /stormcells/{cell_id}`, `PATCH /cells/{cell_id}/entries/{timestamp}` |
 | `transaction.schema.json` | Staged counts, conflicts, commit identity | `GET /transaction`, `POST /transaction/validate`, `POST /transaction/commit` |
 | `status-record.schema.json` | The persisted cycle record | `data/ctam/cycles/<cycle-id>/status.json` |
+| `ui-description.schema.json` | A module's display description | The `data` member of `GET /api/v3/modules/<module-id>/ui` |
 
 ## Validation is two-step
 
@@ -78,6 +79,16 @@ Consequences worth knowing before editing these files:
 and infinity for free. This does not extend into a patch `value`, because the
 walker only recurses where a subschema is given, and a patch value is arbitrary
 JSON by design.
+
+`ui-description.schema.json` is also read by clients in other languages, so these
+limits matter outside this repository:
+
+- Six of its rules need code, because no permitted keyword expresses them. The
+  schema's own `description` lists them. In the shared document set
+  `tests/fixtures/ctam_ui/descriptions.json`, a case with `schemaAccepts` breaks
+  one of those rules: the schema alone accepts it, and a complete checker must not.
+- JavaScript has no `\Z`. Replace it with `$` before compiling a pattern, as the
+  OpenAPI document does; without the `m` flag the two mean the same there.
 
 ## Patterns are anchored with `\Z`, not `$`
 
