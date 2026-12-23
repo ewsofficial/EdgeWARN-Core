@@ -57,7 +57,7 @@
       },
       "artifacts": {
         "size_limits_bytes": {
-          "json": 8388608,
+          "json": 33554432,
           "binary": 134217728,
           "image": 33554432
         },

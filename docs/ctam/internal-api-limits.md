@@ -160,10 +160,11 @@ the files CTAM publishes. `src/api/services/analysis.js:17,24` read
 (`src/api/repositories/artifactRepository.js:115`) and rejects them with
 `INVALID_ARTIFACT` when `stat.size` exceeds the limit for that kind
 (`src/api/repositories/artifactRepository.js:79`). That limit is
-`size_limits_bytes.json: 8388608` at `config/api.yaml:50`. A published
-stormcell snapshot larger than 8 MiB is unreadable by the API that serves it, so
-8 MiB is a real, already-enforced ceiling on what module patches may grow the
-snapshot to.
+`size_limits_bytes.json` in `config/api.yaml`, 33554432 (32 MiB) since 3.2.1. A
+published stormcell snapshot larger than that is unreadable by the API that
+serves it, so it is a real, already-enforced ceiling on what module patches may
+grow the snapshot to. The values below were derived from the earlier 8 MiB
+(8388608 byte) limit and are kept as the tighter design budget.
 
 The largest storm-cell count configured anywhere in the repository is 200, in
 the "Large MRMS-like grid" benchmark case at
@@ -303,9 +304,9 @@ repository. Each needs a decision before the phase that depends on it.
    trims an active cell's history, so a history cap is a StormProb behavior
    change unless the built-in adapter is exempted. See the history section above.
 
-3. **The 8 MiB public JSON artifact ceiling is not mentioned anywhere in the
-   plan.** `config/api.yaml:50` already bounds the published stormcell snapshot
-   and cell-history files at 8388608 bytes, enforced at
+3. **The public JSON artifact ceiling is not mentioned anywhere in the
+   plan.** `config/api.yaml` already bounds the published stormcell snapshot
+   and cell-history files (8388608 bytes then, 33554432 since 3.2.1), enforced at
    `src/api/repositories/artifactRepository.js:79`. Every patch-size limit in
    this document is derived from it. Phase 3's publication coordinator should
     validate the serialized snapshot against that ceiling before atomic
