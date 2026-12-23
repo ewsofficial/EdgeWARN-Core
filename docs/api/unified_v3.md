@@ -12,7 +12,7 @@ middleware behavior; where they disagree, OpenAPI and `src/api` win.
 - All API v3 resources live under `/api/v3`. `/api/v3` itself returns a
   capability document:
   `{data: {version, links: {openapi, cells, modules}}, meta: {}}`, where
-  `version` is `api.server.v3_api_version` (e.g. `3.2.0`). It is not
+  `version` is `api.server.v3_api_version` (e.g. `3.2.1`). It is not
   service-gated.
 - `GET /api/v3/openapi.json` returns the raw OpenAPI document as JSON,
   unmodified, with no `Cache-Control`. It is not service-gated.

@@ -16,7 +16,7 @@
         ],
         "openapi_spec": "<src_dir>/api/openapi/v3.yaml",
         "production_version_label": "2.x",
-        "v3_api_version": "3.2.0"
+        "v3_api_version": "3.2.1"
       },
       "security": {
         "hsts_max_age_seconds": 31536000,
@@ -57,7 +57,7 @@
       },
       "artifacts": {
         "size_limits_bytes": {
-          "json": 8388608,
+          "json": 33554432,
           "binary": 134217728,
           "image": 33554432
         },

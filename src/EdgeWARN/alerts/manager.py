@@ -55,7 +55,7 @@ class AlertManager:
             safe_id = alert.id.replace(":", "_").replace("/", "_") + ".json"
             alert_file = fs.EDGEWARN_ALERTS_IDS_DIR / safe_id
 
-            atomic_write_json(alert_file, alert.to_dict(), indent=4)
+            atomic_write_json(alert_file, alert.to_dict(), separators=(",", ":"))
 
             return True
 
@@ -273,7 +273,7 @@ class AlertManager:
                 "timestamp": scan_dt.isoformat(),
                 "count": len(active_alerts),
                 "alerts": active_alerts
-            }, indent=4)
+            }, separators=(",", ":"))
             return True
         except Exception as e:
             io_manager.write_error(f"Failed to write snapshot {snapshot_file.name}: {e}")

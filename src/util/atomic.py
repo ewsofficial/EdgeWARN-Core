@@ -82,6 +82,10 @@ def atomic_write_text(destination: str | Path, payload: str, *, encoding="utf-8"
     return atomic_write_bytes(Path(destination), payload.encode(encoding))
 
 
-def atomic_write_json(destination: str | Path, value, *, indent=None, default=None) -> Path:
-    payload = json.dumps(value, indent=indent, default=default, allow_nan=False)
+def atomic_write_json(
+    destination: str | Path, value, *, indent=None, default=None, separators=None
+) -> Path:
+    payload = json.dumps(
+        value, indent=indent, default=default, separators=separators, allow_nan=False
+    )
     return atomic_write_text(destination, payload)

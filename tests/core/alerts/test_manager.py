@@ -92,6 +92,24 @@ class TestAlertManager:
         exp = datetime.fromisoformat(data["expires"])
         assert exp == eff + timedelta(minutes=30)
 
+    def test_alert_and_snapshot_files_are_compact(self, override_alerts_dir):
+        effective = datetime(2026, 3, 4, 12, 0, 0)
+        AlertManager.publish(AlertPayload(
+            alert_type="severe_weather",
+            source="StormProb",
+            cell_id="cell_99",
+            geometry=[(35.0, -97.0), (35.1, -97.0)],
+            effective_time=effective,
+            expiry_time=effective + timedelta(minutes=30),
+        ))
+        assert AlertManager.create_snapshot("20260304-121000") is True
+
+        written = [*override_alerts_dir.glob("*.json"), *fs.EDGEWARN_ALERTS_TS_DIR.glob("*.json")]
+        assert len(written) == 2
+        for path in written:
+            text = path.read_text()
+            assert text == json.dumps(json.loads(text), separators=(",", ":"))
+
     def test_publish_rejects_empty_cell_id(self, override_alerts_dir):
         alert = AlertPayload(
             alert_type="flash_flood",

@@ -10,7 +10,7 @@ import { ArtifactRepository, ArtifactError } from '../../src/api/repositories/ar
 
 // api.yaml is the only base default for these, so the constructor no longer fills
 // them in and every caller -- including a test -- states them.
-const REPOSITORY_LIMITS = { json: 8 * 1024 * 1024, binary: 128 * 1024 * 1024, image: 32 * 1024 * 1024 };
+const REPOSITORY_LIMITS = { json: 32 * 1024 * 1024, binary: 128 * 1024 * 1024, image: 32 * 1024 * 1024 };
 const REPOSITORY_CACHE = { max_entries: 256, max_size_bytes: 32 * 1024 * 1024 };
 const REPOSITORY_LIST_LIMIT = 1000;
 

@@ -16,7 +16,7 @@ server:
   openapi_spec: <src_dir>/api/openapi/v3.yaml
   production_version_label: '2.x'
 
-  v3_api_version: '3.2.0'
+  v3_api_version: '3.2.1'
 
 security:
   # One year; do not lower for production HTTPS deployments.
@@ -49,7 +49,7 @@ rate_limits:
 
 artifacts:
   # Safety limits for untrusted artifacts; raise only after memory and abuse review.
-  size_limits_bytes: {json: 8388608, binary: 134217728, image: 33554432}
+  size_limits_bytes: {json: 33554432, binary: 134217728, image: 33554432}
   json_cache: {max_entries: 256, max_size_bytes: 33554432}
   list_limit: 1000
 
