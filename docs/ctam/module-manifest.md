@@ -88,6 +88,11 @@ make only that module invalid. Modules stage finite JSON through
 `CTAMClient.register_route()` and the representation becomes eligible for
 publication only when the module transaction commits.
 
+The route id `ui` is reserved for the module's
+[display description](module-development.md#describing-output-for-display). A
+module that already publishes other JSON there must rename that route: Core logs
+a warning today and will reject the upload in a later release.
+
 ## Requirement selectors
 
 Each `[[requires]]` block names one selector and the conditions that make it

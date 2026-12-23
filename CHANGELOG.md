@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Added: CTAM display descriptions
+- A CTAM module can describe its output on a public route with the reserved id
+  `ui`, so that clients can draw it without module-specific code. The format is
+  `docs/ctam/schema/ui-description.schema.json`. `CTAMClient.register_ui()`
+  checks a description and skips an invalid one; Core checks it again at upload
+  and logs a warning.
+- **Action needed** for a module that already publishes other JSON on a route
+  named `ui`: rename that route. A later release will reject the upload with 400.
+
+### Fixed
+- `GET /api/v3/modules/{moduleId}/{routeId}` no longer answers 503
+  `INVALID_ARTIFACT` when a module's version changed and its next run failed. It
+  serves the last committed payload, and `meta.moduleVersion` names the version
+  that produced it.
+
 ### Added: population exposure for alerts
 - Official NWS alert snapshots, every `status == "ok"` StormProb lead
   (T+15/30/45/60), and the 0-30 min swept StormProb alert now carry a
