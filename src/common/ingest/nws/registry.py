@@ -164,7 +164,10 @@ class AlertRegistry:
         fd, temp_path = tempfile.mkstemp(dir=self.ts_dir, prefix=".tmp_ts_")
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                json.dump(snapshot_data, f, cls=DecimalEncoder, indent=2)
+                # Compact on purpose: indenting puts every coordinate on its own
+                # line and quadruples the file, which has pushed snapshots past
+                # the API's JSON artifact limit (HTTP 503).
+                json.dump(snapshot_data, f, cls=DecimalEncoder, separators=(",", ":"))
             os.replace(temp_path, snapshot_path)
         except Exception as e:
             if os.path.exists(temp_path):
@@ -181,7 +184,7 @@ class AlertRegistry:
             fd, temp_path = tempfile.mkstemp(dir=self.ids_dir, prefix=".tmp_id_")
             try:
                 with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                    json.dump(alert_data, f, cls=DecimalEncoder, indent=2)
+                    json.dump(alert_data, f, cls=DecimalEncoder, separators=(",", ":"))
                 os.replace(temp_path, alert_path)
             except Exception as e:
                 if os.path.exists(temp_path):

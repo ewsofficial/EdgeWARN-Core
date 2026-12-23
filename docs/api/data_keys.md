@@ -97,7 +97,8 @@ read `features`, not `cells`, inside it.
 ## Official NWS alerts
 
 Official alerts are NWS GeoJSON features acquired by the ingest NWS loop;
-acquisition is outside this API. `source=official`.
+acquisition is outside this API. `source=official`. Official and EdgeWARN alert
+files are compact JSON; do not parse them by line.
 
 ### `Alerts/official/ids/{safe_alert_id}.json`
 

@@ -419,6 +419,57 @@ class TestPersistence:
             }
         }]
 
+    def test_busy_day_alert_files_stay_compact(self, temp_registry_dir):
+        """A full national alert load must not be padded with whitespace.
+
+        Sized from the live feed of 2026-12-23: about 600 active alerts whose
+        zone-mapped outlines average about 200 vertices. Indented, that snapshot
+        was over 10 MB and the API refused every one with INVALID_ARTIFACT.
+        """
+        current_time = datetime(2026, 12, 23, 14, 0, tzinfo=timezone.utc)
+        alert_count, islands, vertices = 600, 4, 50
+
+        def ring(alert_index, island):
+            lon = -124.0 + alert_index * 0.09 + island * 0.01
+            lat = 25.0 + (alert_index % 40) * 0.6
+            points = [
+                [round(lon + step * 0.0137, 4), round(lat + (step % 7) * 0.0113, 4)]
+                for step in range(vertices)
+            ]
+            return points + [points[0]]
+
+        registry = AlertRegistry(temp_registry_dir)
+        geometries = {}
+        for index in range(alert_count):
+            urn = f"urn:oid:2.49.0.1.840.0.{index:040x}.001.1"
+            geometries[urn] = {
+                "type": "MultiPolygon",
+                "coordinates": [[ring(index, island)] for island in range(islands)],
+            }
+            registry.process_alert({
+                "id": f"https://api.weather.gov/alerts/{urn}",
+                "type": "Feature",
+                "geometry": geometries[urn],
+                "properties": {
+                    "event": "Winter Weather Advisory",
+                    "effective": "2026-12-23T12:00:00-05:00",
+                    "expires": "2026-12-24T12:00:00-05:00",
+                    "severity": "Moderate",
+                },
+            }, current_time)
+        registry.save()
+
+        snapshot_path = temp_registry_dir / "timestamps" / "20261223-140000.json"
+        # A fixed budget, not the API limit: that limit is above the padded size.
+        assert snapshot_path.stat().st_size < 4 * 1024 * 1024
+        alert_files = list((temp_registry_dir / "ids").glob("*.json"))
+        assert len(alert_files) == alert_count
+        assert all(b"\n" not in path.read_bytes() for path in alert_files)
+
+        snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        assert snapshot["count"] == alert_count
+        assert {alert["id"]: alert["geometry"] for alert in snapshot["alerts"]} == geometries
+
     def test_load_corrupted_file(self, temp_registry_dir):
         """Test handling of corrupted registry file."""
         # Write invalid JSON
