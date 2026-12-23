@@ -1,6 +1,8 @@
 import { ArtifactError } from '../repositories/artifactRepository.js';
+import { timestamp } from './validation.js';
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const GRID_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_ROUTES = 16;
 
 function validId(value) {
@@ -37,7 +39,21 @@ export function createModulesService(repository) {
     try { return validateRegistry(await repository.readJson('data', ['ctam', 'public', 'registry.json'])); }
     catch (error) { if (error.code === 'NOT_FOUND') return []; throw error; }
   }
+  // Core writes an index for every declared grid, so a missing index means that
+  // the grid is unknown. registry.json cannot say it: its keys are a closed set.
+  async function gridIndex(moduleId, gridId) {
+    if (!validId(moduleId) || typeof gridId !== 'string' || !GRID_ID.test(gridId)) throw new ArtifactError('INVALID_PATH', 'Invalid module grid');
+    const index = await repository.readJson('data', ['ctam', 'public', 'grids', moduleId, gridId, 'index.json']);
+    if (!Array.isArray(index?.timestamps) || !index.timestamps.every((value) => timestamp(value))) invalidArtifact('Malformed CTAM grid index');
+    return index.timestamps;
+  }
   return {
+    async listGridScans(moduleId, gridId) { return (await gridIndex(moduleId, gridId)).slice().sort().reverse(); },
+    async getGrid(moduleId, gridId, value) {
+      if (!timestamp(value)) throw new ArtifactError('INVALID_PATH', 'Invalid timestamp');
+      await gridIndex(moduleId, gridId);
+      return repository.open('data', ['ctam', 'public', 'grids', moduleId, gridId, `${value}.bin.gz`]);
+    },
     async listModules() { return registry(); },
     async getModule(moduleId) {
       if (!validId(moduleId)) throw new ArtifactError('INVALID_PATH', 'Invalid module ID');
