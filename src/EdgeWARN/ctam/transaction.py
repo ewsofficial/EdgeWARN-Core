@@ -18,8 +18,14 @@ from typing import Any, Mapping, Sequence
 
 from .manifest import ModuleManifest, PUBLIC_ROUTE_ID_PATTERN
 from .display import description_problems
-from .limits import MAX_PUBLIC_ROUTE_DEPTH, MAX_PUBLIC_ROUTE_PAYLOAD_BYTES, MAX_PUBLIC_ROUTE_TOTAL_BYTES
+from .limits import (
+    MAX_GRID_TOTAL_BYTES,
+    MAX_PUBLIC_ROUTE_DEPTH,
+    MAX_PUBLIC_ROUTE_PAYLOAD_BYTES,
+    MAX_PUBLIC_ROUTE_TOTAL_BYTES,
+)
 from .api.models import APIError
+from .sdk.grid import GridError, check_grid
 from .sdk.ui_description import UI_ROUTE_ID
 
 _LOG = logging.getLogger(__name__)
@@ -165,6 +171,7 @@ class ModuleTransaction:
     staged_history: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
     alerts: list[dict[str, Any]] = field(default_factory=list)
     staged_routes: dict[str, Any] = field(default_factory=dict)
+    staged_grids: dict[str, bytes] = field(default_factory=dict)
     sealed: bool = False
     abandoned: bool = False
     commit_result: dict[str, Any] | None = None
@@ -212,6 +219,7 @@ class CTAMTransactionService:
             tx.staged_history.clear()
             tx.alerts.clear()
             tx.staged_routes.clear()
+            tx.staged_grids.clear()
             tx.sealed = False
             tx.abandoned = True
             tx.commit_result = None
@@ -349,6 +357,38 @@ class CTAMTransactionService:
                 "(%d problem(s)); a later release will reject it: %s",
                 module_id, len(problems), shown)
 
+    def _require_declared_grid(self, module_id: str, grid_id: str) -> ModuleTransaction:
+        tx = self._transaction(module_id)
+        self._require_open(tx)
+        if grid_id not in {grid.grid_id for grid in self.manifests[module_id].grids}:
+            raise APIError(
+                "grid_not_declared", "grid is not declared by the caller's manifest", 403)
+        return tx
+
+    def stage_grid(
+        self, module_id: str, grid_id: str, payload: bytes, *, valid_unix_ms: int,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._require_declared_grid(module_id, grid_id)
+        # Inflating a large grid takes a while, so it must not hold the lock that
+        # every other request needs.
+        try:
+            header = check_grid(payload, valid_unix_ms=valid_unix_ms)
+        except GridError as exc:
+            if exc.limit is not None:
+                raise APIError("request_too_large", str(exc), 413, limit=exc.limit) from exc
+            raise APIError("invalid_grid", str(exc), 400) from exc
+        with self._lock:
+            tx = self._require_declared_grid(module_id, grid_id)
+            others = sum(len(value) for key, value in tx.staged_grids.items() if key != grid_id)
+            if others + len(payload) > MAX_GRID_TOTAL_BYTES:
+                raise APIError(
+                    "request_too_large", "staged grids exceed the per-module aggregate limit",
+                    413, limit=MAX_GRID_TOTAL_BYTES)
+            tx.staged_grids[grid_id] = payload
+            return {"grid_id": grid_id, "bytes": len(payload),
+                    "rows": header.rows, "cols": header.cols}
+
     def transaction(self, module_id: str) -> dict[str, Any]:
         with self._lock:
             return self._transaction_snapshot(module_id)
@@ -366,6 +406,7 @@ class CTAMTransactionService:
         route_bytes = sum(
             len(json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8"))
             for value in tx.staged_routes.values())
+        grid_bytes = sum(map(len, tx.staged_grids.values()))
         touched_keys = (
             *tx.staged_cells,
             *(key for key, _ in tx.staged_history),
@@ -374,7 +415,7 @@ class CTAMTransactionService:
             {int(key) if key.isdigit() else key for key in touched_keys}, key=str)
         staged_bytes = len(json.dumps(
             [*tx.staged_cells.values(), *tx.staged_history.values(), tx.alerts],
-            allow_nan=False, default=str).encode()) + route_bytes
+            allow_nan=False, default=str).encode()) + route_bytes + grid_bytes
         commit_result = tx.commit_result or {}
         return {
             "transaction_id": tx.transaction_id,
@@ -386,6 +427,8 @@ class CTAMTransactionService:
                 "alerts": len(tx.alerts),
                 "routes": len(tx.staged_routes),
                 "route_bytes": route_bytes,
+                "grids": len(tx.staged_grids),
+                "grid_bytes": grid_bytes,
                 "cells_touched": cells_touched,
                 "bytes": staged_bytes,
             },
@@ -407,6 +450,7 @@ class CTAMTransactionService:
             tx.staged_history.clear()
             tx.alerts.clear()
             tx.staged_routes.clear()
+            tx.staged_grids.clear()
             tx.abandoned = True
             return self._transaction_snapshot(module_id)
 
@@ -462,6 +506,15 @@ class CTAMTransactionService:
                 module_id: deepcopy(tx.staged_routes)
                 for module_id, tx in self.transactions.items()
                 if tx.sealed and tx.staged_routes
+            }
+
+    def committed_grids(self) -> dict[str, dict[str, bytes]]:
+        """Committed grid files keyed by authenticated module and grid id."""
+        with self._lock:
+            return {
+                module_id: dict(tx.staged_grids)
+                for module_id, tx in self.transactions.items()
+                if tx.sealed and tx.staged_grids
             }
 
     @staticmethod

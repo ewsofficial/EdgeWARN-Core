@@ -46,6 +46,7 @@ PLAN_OPERATIONS = frozenset({
     ("patch", "/cells/{cell_id}/entries/{timestamp}"),
     ("post", "/alerts"),
     ("put", "/routes/{routeId}"),
+    ("put", "/grids/{gridId}"),
     ("get", "/transaction"),
     ("post", "/transaction/validate"),
     ("post", "/transaction/commit"),
@@ -60,6 +61,7 @@ ENVELOPE_ONLY = {
     "getCtamStormcell.responses.200": "same as listCtamStormcells",
     "getCtamCellHistory.responses.200": "history entries mirror the stored cell shape, frozen by the cell-history baseline tests",
     "registerCtamRoute.responses.200": "route staging returns only the accepted route id and byte count",
+    "publishCtamGrid.responses.200": "grid staging returns only the accepted grid id, byte count and shape",
 }
 
 # Request bodies that are not patch requests.

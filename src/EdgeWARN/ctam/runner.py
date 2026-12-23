@@ -1,6 +1,7 @@
 """Out-of-process execution for discovered external CTAM modules."""
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 import time
@@ -10,11 +11,13 @@ from typing import Mapping, Sequence
 from common.config.overlay import inherited_process_path
 
 from .api import CTAMReadService, LoopbackCTAMServer
+from .limits import MODULE_TIME_BUDGET_SECONDS
 from .manifest import ModuleManifest
 from .readiness import CTAMCycleCatalog, evaluate_requirements
 from .transaction import CTAMTransactionService
 
 MAX_CAPTURE_BYTES = 65_536
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -159,4 +162,17 @@ class ExternalModuleRunner:
                     ))
                     continue
                 results.append(self._run_module(module_id, manifest, server))
+        self._warn_over_budget(results)
         return tuple(results)
+
+    @staticmethod
+    def _warn_over_budget(results: Sequence[ModuleRunResult]) -> None:
+        """Report a slow module set. No module is stopped or skipped for it."""
+        total = sum(result.duration_seconds for result in results)
+        if total <= MODULE_TIME_BUDGET_SECONDS:
+            return
+        slowest = sorted(results, key=lambda result: result.duration_seconds, reverse=True)
+        _LOG.warning(
+            "CTAM external modules took %.1fs, over the %ds budget per cycle: %s",
+            total, MODULE_TIME_BUDGET_SECONDS,
+            ", ".join(f"{result.module_id}={result.duration_seconds:.1f}s" for result in slowest))

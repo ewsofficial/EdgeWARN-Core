@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .limits import (
     DEFAULT_TIMEOUT_SECONDS,
+    MAX_GRIDS_PER_MODULE,
     MAX_HISTORY_WINDOW,
     MAX_PUBLIC_ROUTES_PER_MODULE,
     MAX_PUBLIC_ROUTE_DESCRIPTION_LENGTH,
@@ -36,6 +37,7 @@ from .limits import (
     SUPPORTED_API_VERSIONS,
     SUPPORTED_MANIFEST_SCHEMA_VERSIONS,
 )
+from .sdk.grid import GRID_ID_PATTERN
 
 # docs/ctam/schema/requirements-evaluation.schema.json, module_id. Also in
 # response-envelope and transaction. 128 characters maximum: see
@@ -133,6 +135,14 @@ class PublicRoute:
 
 
 @dataclass(frozen=True)
+class GridDeclaration:
+    """One host-published grid declared by a module."""
+
+    grid_id: str
+    description: str
+
+
+@dataclass(frozen=True)
 class ModuleManifest:
     """The whole manifest, frozen.
 
@@ -156,6 +166,7 @@ class ModuleManifest:
     directory: Path
     manifest_path: Path
     public_routes: tuple[PublicRoute, ...] = ()
+    grids: tuple[GridDeclaration, ...] = ()
 
 
 def parse_selector(raw: str) -> Selector:
@@ -308,11 +319,13 @@ def parse_manifest(manifest_path: Path) -> ModuleManifest:
     requires = _require_requires(raw)
     writes = _require_writes(raw, module_id, name)
     public_routes = _require_public_routes(raw)
-    if not writes and not public_routes:
-        # [[writes]] is optional: a module may publish only public routes.
+    grids = _require_grids(raw)
+    if not writes and not public_routes and not grids:
+        # [[writes]] is optional: a module may publish only routes or grids.
         raise ManifestError(
-            "no [[writes]] or [[public_routes]] blocks; a module that declares no "
-            "output has nothing to contribute, so its manifest is incomplete"
+            "no [[writes]], [[public_routes]] or [[grids]] blocks; a module that "
+            "declares no output has nothing to contribute, so its manifest is "
+            "incomplete"
         )
 
     return ModuleManifest(
@@ -331,6 +344,7 @@ def parse_manifest(manifest_path: Path) -> ModuleManifest:
         directory=directory,
         manifest_path=manifest_path,
         public_routes=public_routes,
+        grids=grids,
     )
 
 
@@ -361,17 +375,54 @@ def _require_public_routes(raw: dict) -> tuple[PublicRoute, ...]:
         if route_id in {".", ".."} or route_id in seen:
             reason = "is duplicated" if route_id in seen else "is reserved"
             raise ManifestError(f"{key}.id {route_id!r} {reason}; route ids must be unique safe segments")
-        description = item.get("description")
-        if not isinstance(description, str) or not description or len(description) > MAX_PUBLIC_ROUTE_DESCRIPTION_LENGTH:
-            raise ManifestError(
-                f"{key}.description must be non-empty plain text of at most "
-                f"{MAX_PUBLIC_ROUTE_DESCRIPTION_LENGTH} characters"
-            )
-        if any(ord(character) < 32 or ord(character) == 127 for character in description):
-            raise ManifestError(f"{key}.description must not contain control characters")
+        description = _require_output_description(item, key)
         seen.add(route_id)
         routes.append(PublicRoute(route_id=route_id, description=description))
     return tuple(routes)
+
+
+def _require_grids(raw: dict) -> tuple[GridDeclaration, ...]:
+    value = raw.get("grids", [])
+    if not isinstance(value, list):
+        raise ManifestError("'grids' must be an array of TOML tables written as [[grids]]")
+    if len(value) > MAX_GRIDS_PER_MODULE:
+        raise ManifestError(
+            f"'grids' declares {len(value)} grids; at most "
+            f"{MAX_GRIDS_PER_MODULE} are allowed per module"
+        )
+    grids: list[GridDeclaration] = []
+    seen: set[str] = set()
+    for index, item in enumerate(value):
+        key = f"grids[{index}]"
+        if not isinstance(item, dict):
+            raise ManifestError(f"{key} must be a TOML table")
+        unknown = set(item) - {"id", "description"}
+        if unknown:
+            raise ManifestError(f"{key} has unknown field(s): {', '.join(sorted(unknown))}")
+        grid_id = item.get("id")
+        if not isinstance(grid_id, str) or not re.search(GRID_ID_PATTERN, grid_id):
+            raise ManifestError(
+                f"{key}.id must be 1-64 characters, start with a lowercase letter or "
+                "digit, and contain only lowercase letters, digits, '_' and '-'"
+            )
+        if grid_id in seen:
+            raise ManifestError(f"{key}.id {grid_id!r} is duplicated; grid ids must be unique")
+        description = _require_output_description(item, key)
+        seen.add(grid_id)
+        grids.append(GridDeclaration(grid_id=grid_id, description=description))
+    return tuple(grids)
+
+
+def _require_output_description(item: dict, key: str) -> str:
+    description = item.get("description")
+    if not isinstance(description, str) or not description or len(description) > MAX_PUBLIC_ROUTE_DESCRIPTION_LENGTH:
+        raise ManifestError(
+            f"{key}.description must be non-empty plain text of at most "
+            f"{MAX_PUBLIC_ROUTE_DESCRIPTION_LENGTH} characters"
+        )
+    if any(ord(character) < 32 or ord(character) == 127 for character in description):
+        raise ManifestError(f"{key}.description must not contain control characters")
+    return description
 
 
 def _is_int(value) -> bool:

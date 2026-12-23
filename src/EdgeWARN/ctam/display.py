@@ -36,6 +36,7 @@ def description_problems(manifest: ModuleManifest, description: Any) -> list[str
             f"{UI_ROUTE_ID}.cell needs a [[writes]] grant for the module's own modules.<Name>")
     layers = description.get("layers")
     routes = {route.route_id for route in manifest.public_routes}
+    grids = {grid.grid_id for grid in manifest.grids}
     for index, layer in enumerate(layers if isinstance(layers, (list, tuple)) else ()):
         if not isinstance(layer, Mapping):
             continue
@@ -43,4 +44,7 @@ def description_problems(manifest: ModuleManifest, description: Any) -> list[str
         route = layer.get("route")
         if layer.get("kind") == "geojson" and isinstance(route, str) and route not in routes:
             problems.append(f"{where}.route is not declared in [[public_routes]]")
+        grid = layer.get("grid")
+        if layer.get("kind") == "grid" and isinstance(grid, str) and grid not in grids:
+            problems.append(f"{where}.grid is not declared in [[grids]]")
     return problems

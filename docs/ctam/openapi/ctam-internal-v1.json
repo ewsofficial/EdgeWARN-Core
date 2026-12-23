@@ -54,7 +54,7 @@
                   "ctam_ready": true,
                   "module_state": "running",
                   "requirements_satisfied": true,
-                  "allowed_operations": ["read_files", "read_stormcells", "read_history", "patch_stormcells", "patch_history", "stage_alerts", "register_routes", "commit"],
+                  "allowed_operations": ["read_files", "read_stormcells", "read_history", "patch_stormcells", "patch_history", "stage_alerts", "register_routes", "publish_grids", "commit"],
                   "historical": false,
                   "cell_count": 3,
                   "deadline": "2026-08-05T12:00:30+00:00"
@@ -516,6 +516,23 @@
           "401": {"$ref": "#/components/responses/AuthenticationFailed"},
           "403": {"$ref": "#/components/responses/ForbiddenPath"},
           "413": {"$ref": "#/components/responses/RequestTooLarge"}
+        }
+      }
+    },
+    "/grids/{gridId}": {
+      "put": {
+        "operationId": "publishCtamGrid",
+        "summary": "Stage or replace one EWGRIDv1 file for a declared grid",
+        "description": "Offered only when allowed_operations in GET /cycle includes publish_grids. The body is the whole file: an 80-byte header, then one gzip stream unless the grid is empty. docs/ctam/grids.md defines the format. The grid stays private until the transaction commits and the cycle's JSON is published. This route has its own body limit.",
+        "parameters": [{"name": "gridId", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"}}],
+        "requestBody": {"required": true, "content": {"application/octet-stream": {}}},
+        "responses": {
+          "200": {"description": "Grid staged", "content": {"application/json": {"schema": {"$ref": "../schema/response-envelope.schema.json"}, "example": {"api_version": "1", "cycle_id": "20260805-120000", "module_id": "cellstats", "request_id": "req-01HFZ9K3M7R1", "data": {"grid_id": "prob", "bytes": 48213, "rows": 400, "cols": 600}, "errors": []}}}},
+          "400": {"description": "The file breaks the format, belongs to another scan, or does not inflate to exactly rows x cols values. Nothing is staged.", "content": {"application/json": {"schema": {"$ref": "../schema/response-envelope.schema.json"}, "example": {"api_version": "1", "cycle_id": "20260805-120000", "module_id": "cellstats", "request_id": "req-01HFZ9K3M7R2", "data": null, "errors": [{"code": "invalid_grid", "message": "valid_unix_ms must equal the time of this cycle", "resource": null, "pointer": null, "expected_revision": null, "observed_revision": null, "limit": null, "retryable": false}]}}}},
+          "401": {"$ref": "#/components/responses/AuthenticationFailed"},
+          "403": {"description": "The caller's manifest does not declare this grid.", "content": {"application/json": {"schema": {"$ref": "../schema/response-envelope.schema.json"}, "example": {"api_version": "1", "cycle_id": "20260805-120000", "module_id": "cellstats", "request_id": "req-01HFZ9K3M7R3", "data": null, "errors": [{"code": "grid_not_declared", "message": "grid is not declared by the caller's manifest", "resource": null, "pointer": null, "expected_revision": null, "observed_revision": null, "limit": null, "retryable": false}]}}}},
+          "409": {"$ref": "#/components/responses/TransactionSealed"},
+          "413": {"description": "The file, its uncompressed values, or the module's grids together exceed a documented limit.", "content": {"application/json": {"schema": {"$ref": "../schema/response-envelope.schema.json"}, "example": {"api_version": "1", "cycle_id": "20260805-120000", "module_id": "cellstats", "request_id": "req-01HFZ9K3M7R4", "data": null, "errors": [{"code": "request_too_large", "message": "request body exceeds the CTAM API limit", "resource": null, "pointer": null, "expected_revision": null, "observed_revision": null, "limit": 8388608, "retryable": false}]}}}}
         }
       }
     },

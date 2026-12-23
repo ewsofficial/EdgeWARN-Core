@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+from .grid import GridError, check_grid, cycle_unix_ms
 from .ui_description import UI_ROUTE_ID, ui_description_problems
 
 _LOG = logging.getLogger(__name__)
@@ -37,15 +38,17 @@ class CTAMClient:
     def from_environment(cls):
         return cls(os.environ["CTAM_API_URL"], os.environ["CTAM_API_TOKEN"])
 
-    def _request(self, path: str, *, headers=None, raw=False, method=None, payload=None):
-        data = (json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+    def _request(self, path: str, *, headers=None, raw=False, method=None, payload=None,
+                 body=None):
+        data = body if body is not None else (json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
                 if payload is not None else None)
         request_headers = {
             "Authorization": f"Bearer {self.token}",
             "X-CTAM-API-Version": "1",
         }
         if data:
-            request_headers["Content-Type"] = "application/json"
+            request_headers["Content-Type"] = (
+                "application/octet-stream" if body is not None else "application/json")
         request_headers.update(headers or {})
         request = Request(self.url + path, data=data, method=method, headers=request_headers)
         try:
@@ -172,4 +175,29 @@ class CTAMClient:
             if error.status not in _ITEM_REJECTED:
                 raise
             _LOG.warning("display description refused by Core: %s", error)
+        return None
+
+    def register_grid(self, grid_id, payload):
+        """Check one ``encode_grid()`` file, then stage it for a declared grid.
+
+        Returns ``None`` instead of raising when this Core has no grid support,
+        the file is invalid, or Core refuses it: the reason is logged, that grid
+        is skipped, and the module can still commit its other data.
+        """
+        cycle = self.cycle()
+        if "publish_grids" not in cycle["allowed_operations"]:
+            _LOG.warning("grid %r not uploaded: this Core does not accept grids", grid_id)
+            return None
+        try:
+            check_grid(payload, valid_unix_ms=cycle_unix_ms(cycle["cycle_id"]))
+        except GridError as error:
+            _LOG.warning("grid %r not uploaded: %s", grid_id, error)
+            return None
+        try:
+            return self._request(
+                "/grids/" + quote(str(grid_id), safe=""), method="PUT", body=payload)
+        except CTAMAPIError as error:
+            if error.status not in _ITEM_REJECTED:
+                raise
+            _LOG.warning("grid %r refused by Core: %s", grid_id, error)
         return None

@@ -10,12 +10,20 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from ..limits import API_VERSION, MAX_REQUEST_BODY_BYTES, STREAM_CHUNK_BYTES, SUPPORTED_API_VERSIONS
+from ..limits import (
+    API_VERSION,
+    MAX_GRID_FILE_BYTES,
+    MAX_REQUEST_BODY_BYTES,
+    STREAM_CHUNK_BYTES,
+    SUPPORTED_API_VERSIONS,
+)
 from .models import APIError
 from .service import CTAMReadService
 
 _PREFIX = "/internal/ctam/v1"
 _LOG = logging.getLogger(__name__)
+_MAX_DISCARDED_BYTES = 4 * MAX_GRID_FILE_BYTES
+_DISCARD_TIMEOUT_SECONDS = 2
 
 
 def _handle_health(handler, module_id, _query):
@@ -81,6 +89,12 @@ def _handle_stage_route(handler, module_id, route, _query):
     return handler.server.ctam_service.stage_route(module_id, route_id, handler._body())
 
 
+def _handle_stage_grid(handler, module_id, route, _query):
+    # The declared-grid lookup rejects any id that is not a plain segment.
+    return handler.server.ctam_service.stage_grid(
+        module_id, unquote(route[len("/grids/"):]), handler._raw_body())
+
+
 def _handle_stage_history(handler, module_id, route, _query):
     cell_part, timestamp = route[len("/cells/"):].split("/entries/", 1)
     body = handler._body()
@@ -126,6 +140,7 @@ _PREFIX_ROUTES = (
     ("PATCH", lambda route: route.startswith("/stormcells/"), _handle_stage_stormcell),
     ("GET", lambda route: route.startswith("/stormcells/"), _handle_stormcell),
     ("PUT", lambda route: route.startswith("/routes/"), _handle_stage_route),
+    ("PUT", lambda route: route.startswith("/grids/"), _handle_stage_grid),
     ("PATCH", lambda route: route.startswith("/cells/") and "/entries/" in route,
      _handle_stage_history),
     ("GET", lambda route: route.startswith("/cells/"), _handle_history),
@@ -146,6 +161,7 @@ class _CTAMHTTPServer(ThreadingHTTPServer):
 
 class _CTAMRequestHandler(BaseHTTPRequestHandler):
     server_version = "EdgeWARNCTAM/1"
+    _body_refused = False
 
     @property
     def _service(self) -> CTAMReadService:
@@ -172,8 +188,11 @@ class _CTAMRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(encoded)
 
+    def _raw_body(self):
+        return self.rfile.read(int(self.headers.get("Content-Length", "0")))
+
     def _body(self):
-        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        raw = self._raw_body()
         if not raw:
             return {}
         try:
@@ -195,15 +214,39 @@ class _CTAMRequestHandler(BaseHTTPRequestHandler):
         requested_version = self.headers.get("X-CTAM-API-Version")
         if requested_version is not None and requested_version not in SUPPORTED_API_VERSIONS:
             raise APIError("unsupported_version", "requested CTAM API version is unsupported", 426)
-        content_length = self.headers.get("Content-Length")
-        if content_length is not None and int(content_length) > MAX_REQUEST_BODY_BYTES:
-            raise APIError(
-                "request_too_large", "request body exceeds the CTAM API limit",
-                413, limit=MAX_REQUEST_BODY_BYTES)
         split = urlsplit(self.path)
         if not split.path.startswith(_PREFIX):
             raise APIError("not_found", "route was not found", 404)
-        return split.path[len(_PREFIX):], parse_qs(split.query)
+        route = split.path[len(_PREFIX):]
+        # Only a grid file may be larger than an ordinary request.
+        limit = (MAX_GRID_FILE_BYTES if self.command == "PUT" and route.startswith("/grids/")
+                 else MAX_REQUEST_BODY_BYTES)
+        content_length = int(self.headers.get("Content-Length", "0"))
+        if content_length < 0:
+            raise APIError("invalid_patch", "Content-Length is invalid", 400)
+        if content_length > limit:
+            self._body_refused = True
+            raise APIError(
+                "request_too_large", "request body exceeds the CTAM API limit",
+                413, limit=limit)
+        return route, parse_qs(split.query)
+
+    def _discard_body(self):
+        """Read past a refused body, so that the client gets to see the error.
+
+        Closing a socket with unread data resets the connection, and a client that
+        is still sending then reports a broken pipe instead of the response.
+        """
+        remaining = min(int(self.headers.get("Content-Length", "0")), _MAX_DISCARDED_BYTES)
+        self.connection.settimeout(_DISCARD_TIMEOUT_SECONDS)
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(STREAM_CHUNK_BYTES, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass  # The response is already sent; the client may simply be gone.
 
     def _dispatch(self, module_id, route, query):
         handler = _EXACT_ROUTES.get((self.command, route))
@@ -230,6 +273,8 @@ class _CTAMRequestHandler(BaseHTTPRequestHandler):
         except APIError as error:
             status = error.status
             self._send_json(status, self._envelope(module_id, request_id, None, [error.as_dict()]))
+            if self._body_refused:
+                self._discard_body()
         except (TypeError, ValueError):
             error = APIError("invalid_patch", "request parameters are invalid", 400)
             status = error.status

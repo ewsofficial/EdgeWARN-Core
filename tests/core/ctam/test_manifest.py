@@ -780,7 +780,7 @@ def test_manifest_with_no_output_is_rejected(tmp_path):
     """A module with neither writes nor public routes has nothing to contribute."""
     with pytest.raises(ManifestError) as excinfo:
         parse_manifest(write_module(tmp_path, "cellstats", NO_WRITES))
-    assert "no [[writes]] or [[public_routes]] blocks" in str(excinfo.value)
+    assert "no [[writes]], [[public_routes]] or [[grids]] blocks" in str(excinfo.value)
 
 
 def test_route_only_manifest_needs_no_writes(tmp_path):

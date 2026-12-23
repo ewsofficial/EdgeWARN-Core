@@ -62,6 +62,11 @@ TIES = {
     "DEFAULT_HISTORY_WINDOW": "Default history read window",
     "MAX_HISTORY_WINDOW": "Maximum history read window",
     "MAX_STREAMED_FILE_BYTES": "Maximum streamed file size",
+    "MAX_GRIDS_PER_MODULE": "Maximum grids per module",
+    "MAX_GRID_VALUE_BYTES": "Maximum grid values, uncompressed",
+    "MAX_GRID_FILE_BYTES": "Maximum grid file",
+    "MAX_GRID_TOTAL_BYTES": "Maximum aggregate grid files per module",
+    "MODULE_TIME_BUDGET_SECONDS": "External module time budget per cycle",
 }
 
 
