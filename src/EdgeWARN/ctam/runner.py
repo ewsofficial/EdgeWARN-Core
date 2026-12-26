@@ -1,7 +1,10 @@
 """Out-of-process execution for discovered external CTAM modules."""
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -9,6 +12,7 @@ from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from common.config.overlay import inherited_process_path
+from util.runtime.process_identity import set_parent_death_signal
 
 from .api import CTAMReadService, LoopbackCTAMServer
 from .limits import MODULE_TIME_BUDGET_SECONDS
@@ -112,9 +116,18 @@ class ExternalModuleRunner:
         try:
             process = subprocess.Popen(
                 self._argv(manifest), cwd=manifest.directory, env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            timed_out, stdout, stderr = self._communicate(
-                process, manifest.timeout_seconds)
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=True,
+                # The launcher signals Core's group, which no longer holds the module.
+                preexec_fn=set_parent_death_signal if os.name == "posix" else None)
+            try:
+                timed_out, stdout, stderr = self._communicate(
+                    process, manifest.timeout_seconds)
+            finally:
+                if os.name == "posix":
+                    # Children that the module left behind must not outlive it.
+                    with contextlib.suppress(OSError):
+                        os.killpg(process.pid, signal.SIGKILL)
             captured_out, captured_err = self._capture(stdout), self._capture(stderr)
             if timed_out:
                 return _result(

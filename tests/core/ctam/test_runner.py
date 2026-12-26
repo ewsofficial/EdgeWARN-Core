@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -56,6 +59,26 @@ def test_runner_revokes_work_committed_before_a_failure(tmp_path, end, state):
     assert runner.run()[0].state == state
     assert runner.transactions.cells["7"] == {"id": "7"}
     assert runner.transactions.committed_routes() == {}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs process groups")
+def test_runner_kills_children_a_module_leaves_behind(tmp_path):
+    program = '''import subprocess, sys
+print(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)
+'''
+    manifest = _manifest(tmp_path, "parent", program, timeout=5)
+    result = ExternalModuleRunner(catalog=_catalog(), cells=[{"id": "7"}], manifests={"parent": manifest}).run()[0]
+    child = int(result.stdout)
+    deadline = time.monotonic() + 5
+    while _is_running(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _is_running(child)
+
+
+def _is_running(pid):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return bool(state.strip()) and not state.startswith("Z")
 
 
 def test_runner_exposes_predecessor_working_revision_to_committing_module(tmp_path):
