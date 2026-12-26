@@ -51,7 +51,7 @@ export function createModulesService(repository) {
     async listGridScans(moduleId, gridId) { return (await gridIndex(moduleId, gridId)).slice().sort().reverse(); },
     async getGrid(moduleId, gridId, value) {
       if (!timestamp(value)) throw new ArtifactError('INVALID_PATH', 'Invalid timestamp');
-      await gridIndex(moduleId, gridId);
+      if (!(await gridIndex(moduleId, gridId)).includes(value)) throw new ArtifactError('NOT_FOUND', 'Grid scan not found');
       return repository.open('data', ['ctam', 'public', 'grids', moduleId, gridId, `${value}.bin.gz`]);
     },
     async listModules() { return registry(); },

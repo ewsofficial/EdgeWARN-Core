@@ -67,6 +67,11 @@ describe('CTAM module grids', () => {
     await request(app).get(`${LIST}/20260805-120000`).expect(404);
   });
 
+  it('answers 404 for a file that the index does not list', async () => {
+    await write(file('20260805-115600'), 'x');
+    await request(app).get(`${LIST}/20260805-115600`).expect(404).expect('Content-Type', /problem\+json/);
+  });
+
   it('rejects malformed identifiers and never leaves the grid directory', async () => {
     await request(app).get(`${LIST}/not-a-time`).expect(400);
     await request(app).get(`${LIST}/20261399-120000`).expect(400);
