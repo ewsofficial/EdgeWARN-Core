@@ -83,6 +83,7 @@ MAX_STREAMED_FILE_BYTES = 268435456
 # Runtime request and stream bounds.  See the identically named rows in
 # docs/ctam/internal-api-limits.md.
 MAX_REQUEST_BODY_BYTES = 1048576
+MAX_PATCH_VALUE_DEPTH = 8
 
 # Row "External module time budget per cycle". Exceeding it only logs a warning.
 MODULE_TIME_BUDGET_SECONDS = 30

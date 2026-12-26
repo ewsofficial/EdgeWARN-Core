@@ -51,7 +51,7 @@ and then fails. The plan's per-module state set is `discovered`, `invalid`,
 | Maximum operations per PATCH request | 64 | operations | Runtime | Proposed; current code does not enforce it atomically. |
 | Maximum staged operations per module transaction | 1000 | operations | Runtime | Proposed; current code does not enforce the aggregate count. |
 | Maximum total staged payload per module transaction | 4194304 | bytes (4 MiB) | Runtime | Proposed; current code does not enforce the aggregate size. |
-| Maximum patch value depth below the operation path | 8 | levels | Runtime | Proposed; current code does not enforce depth. |
+| Maximum patch value depth below the operation path | 8 | levels | Runtime | Invalid-patch error. Nothing is staged. |
 | Maximum leaf values per patch operation value | 256 | values | Runtime | Proposed; current code does not enforce leaf count. |
 | Maximum module ID length | 128 | characters | Discovery | Manifest rejected, module `invalid`. |
 | Maximum public routes per module | 16 | routes | Discovery | Manifest rejected, module `invalid`. |

@@ -74,6 +74,25 @@ def test_invalid_or_host_owned_values_never_change_working_set(tmp_path):
     assert transactions.cells["7"] == before
 
 
+def test_patch_value_depth_is_bounded(tmp_path):
+    """Cells carry module data forward, so one deep value breaks every later cycle."""
+    def nested(levels):
+        value = 1
+        for _ in range(levels):
+            value = {"a": value}
+        return value
+
+    def stage(value):
+        service(tmp_path).stage_cell("cellstats", "7", revision=0, operations=[
+            {"op": "add", "path": "/modules/CellStats", "value": value}])
+
+    stage(nested(8))
+    for levels in (9, 490):
+        with pytest.raises(APIError) as error:
+            stage(nested(levels))
+        assert (error.value.code, error.value.status) == ("invalid_patch", 400)
+
+
 def test_owned_property_key_stays_rewritable_across_cycles(tmp_path):
     """A module-owned properties key written by a prior cycle (now pre-existing
     on the cell) must accept a rewrite; a host-owned key must stay frozen."""

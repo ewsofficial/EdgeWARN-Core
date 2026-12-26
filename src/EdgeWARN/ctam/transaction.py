@@ -20,6 +20,7 @@ from .manifest import ModuleManifest, PUBLIC_ROUTE_ID_PATTERN
 from .display import description_problems
 from .limits import (
     MAX_GRID_TOTAL_BYTES,
+    MAX_PATCH_VALUE_DEPTH,
     MAX_PUBLIC_ROUTE_DEPTH,
     MAX_PUBLIC_ROUTE_PAYLOAD_BYTES,
     MAX_PUBLIC_ROUTE_TOTAL_BYTES,
@@ -123,18 +124,21 @@ def _json_safe(value: Any) -> None:
         raise APIError("request_too_large", "patch value exceeds the CTAM API limit", 413)
 
 
+def _deeper_than(value: Any, limit: int) -> bool:
+    """Stops at the limit, so that a hostile value cannot exhaust the stack."""
+    if isinstance(value, Mapping):
+        value = value.values()
+    elif not isinstance(value, (list, tuple)):
+        return False
+    return limit == 0 or any(_deeper_than(child, limit - 1) for child in value)
+
+
 def _json_payload(value: Any) -> tuple[Any, int]:
-    def depth(item: Any) -> int:
-        if isinstance(item, Mapping):
-            return 1 + max((depth(child) for child in item.values()), default=0)
-        if isinstance(item, (list, tuple)):
-            return 1 + max((depth(child) for child in item), default=0)
-        return 0
     try:
         encoded = json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise APIError("invalid_patch", "route payload must be finite JSON data", 400) from exc
-    if depth(value) > MAX_PUBLIC_ROUTE_DEPTH:
+    if _deeper_than(value, MAX_PUBLIC_ROUTE_DEPTH):
         raise APIError("invalid_patch", "route payload exceeds the maximum JSON nesting depth", 400)
     if len(encoded) > MAX_PUBLIC_ROUTE_PAYLOAD_BYTES:
         raise APIError(
@@ -292,6 +296,10 @@ class CTAMTransactionService:
             if operation["op"] in {"add", "replace", "test"} and "value" not in operation:
                 raise APIError("invalid_patch", "patch operation requires value", 400)
             if "value" in operation:
+                if _deeper_than(operation["value"], MAX_PATCH_VALUE_DEPTH):
+                    raise APIError(
+                        "invalid_patch", "patch value exceeds the maximum JSON nesting depth",
+                        400, pointer=operation["path"], limit=MAX_PATCH_VALUE_DEPTH)
                 _json_safe(operation["value"])
             if segments[0] == "properties" and segments[1] in existing.get("properties", {}):
                 # A pre-existing key is host-owned unless this module owns it
