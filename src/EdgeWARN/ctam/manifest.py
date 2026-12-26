@@ -284,6 +284,19 @@ def product_catalog(family: str) -> frozenset[str]:
     return frozenset()  # pragma: no cover - families are checked before this
 
 
+def host_property_keys() -> frozenset[str]:
+    """Cell ``properties`` keys that detection and enrichment write."""
+    from EdgeWARN.process.integrate.config import probsevere_field_map, section
+    from EdgeWARN.process.integrate.integrate_rap import get_rap_output_roots
+
+    return frozenset(
+        {"morphology", "azshear"}
+        | {entry["key"] for entry in section("stats_datasets")}
+        | set(probsevere_field_map())
+        | get_rap_output_roots()
+    )
+
+
 def parse_manifest(manifest_path: Path) -> ModuleManifest:
     """Read and validate one ``module.toml``, or raise :class:`ManifestError`."""
     manifest_path = Path(manifest_path)
@@ -887,6 +900,11 @@ def _validate_write_ownership(
             f"a flat scalar must be exactly {module_id!r} or start with "
             f"'{module_id}_'. A '..' or any other segment here is a literal key "
             f"name, not a parent reference, so it is simply not the owner's key."
+        )
+    elif owned in host_property_keys():
+        raise ManifestError(
+            f"json_pointer {pointer!r} names {owned!r}, a property that EdgeWARN "
+            f"itself writes; choose another key or module id"
         )
 
 
