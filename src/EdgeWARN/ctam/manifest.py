@@ -312,7 +312,7 @@ def parse_manifest(manifest_path: Path) -> ModuleManifest:
         ) from None
     except OSError as exc:
         raise ManifestError(f"cannot read {manifest_path}: {exc}") from None
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise ManifestError(f"{manifest_path} is not valid TOML: {exc}") from None
 
     if not isinstance(raw, dict):  # pragma: no cover - tomllib always returns a dict

@@ -196,6 +196,15 @@ def test_unparsable_toml_is_reported_as_toml_not_as_a_missing_key(tmp_path):
     assert "not valid TOML" in str(excinfo.value)
 
 
+def test_a_manifest_that_is_not_utf8_is_reported_with_its_path(tmp_path):
+    """PowerShell's ``>`` writes UTF-16."""
+    manifest_path = write_module(tmp_path, "cellstats", MINIMAL)
+    manifest_path.write_bytes(MINIMAL.encode("utf-16"))
+    with pytest.raises(ManifestError, match="not valid TOML") as excinfo:
+        parse_manifest(manifest_path)
+    assert str(manifest_path) in str(excinfo.value)
+
+
 # --------------------------------------------------------------------------
 # schema_version and api_version
 # --------------------------------------------------------------------------

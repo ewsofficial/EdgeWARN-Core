@@ -110,6 +110,14 @@ def test_missing_requires_is_a_startup_migration_error(tmp_path, monkeypatch):
         _preflight(monkeypatch, module.parent.parent, tmp_path / 'runtime')
 
 
+def test_a_manifest_that_is_not_utf8_is_named_at_startup(tmp_path, monkeypatch):
+    module = _module(tmp_path / 'modules')
+    module.write_bytes(module.read_text().encode('utf-16'))
+    with pytest.raises(preflight.PreflightError) as error:
+        _preflight(monkeypatch, module.parent.parent, tmp_path / 'runtime')
+    assert str(module) in str(error.value)
+
+
 def test_disabled_module_is_excluded_from_dependency_gate(tmp_path, monkeypatch):
     module = _module(tmp_path / 'modules', '''\n[[requires]]\nselector = "input:MRMS:MESH_00.50:current"\n''')
     module.write_text(module.read_text().replace('enabled = true', 'enabled = false'))
