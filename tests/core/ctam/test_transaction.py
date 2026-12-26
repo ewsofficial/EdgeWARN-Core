@@ -74,6 +74,17 @@ def test_invalid_or_host_owned_values_never_change_working_set(tmp_path):
     assert transactions.cells["7"] == before
 
 
+def test_a_rejected_patch_stages_none_of_its_operations(tmp_path):
+    transactions = service(tmp_path)
+    with pytest.raises(APIError):
+        transactions.stage_cell("cellstats", "7", revision=0, operations=[
+            {"op": "add", "path": "/modules/CellStats", "value": 1},
+            {"op": "add", "path": "/id", "value": "bad"},
+        ])
+    transactions.commit("cellstats")
+    assert "modules" not in transactions.cells["7"]
+
+
 def test_patch_value_depth_is_bounded(tmp_path):
     """Cells carry module data forward, so one deep value breaks every later cycle."""
     def nested(levels):

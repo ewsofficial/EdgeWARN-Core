@@ -284,6 +284,7 @@ class CTAMTransactionService:
     def _stage(self, manifest, destination, operations, *, resource, existing):
         if not isinstance(operations, Sequence) or isinstance(operations, (str, bytes)) or not operations:
             raise APIError("invalid_patch", "operations must be a non-empty array", 400)
+        accepted = []
         for operation in operations:
             if not isinstance(operation, Mapping) or operation.get("op") not in _PATCH_OPS:
                 raise APIError(
@@ -312,7 +313,8 @@ class CTAMTransactionService:
                     raise APIError(
                         "forbidden_path", "modules cannot overwrite host-owned properties",
                         403, pointer=operation.get("path"))
-            destination.append(deepcopy(dict(operation)))
+            accepted.append(deepcopy(dict(operation)))
+        destination.extend(accepted)
 
     def stage_alert(self, module_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
