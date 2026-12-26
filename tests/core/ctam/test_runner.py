@@ -15,6 +15,7 @@ from EdgeWARN.ctam.manifest import ModuleManifest, ModuleRequirement, ModuleWrit
 from EdgeWARN.ctam.readiness import CatalogFile, CTAMCycleCatalog, READY
 from EdgeWARN.ctam.run import _run_external_modules
 from EdgeWARN.ctam.runner import ExternalModuleRunner
+from tests.core.ctam.test_readiness import STATUS_SCHEMA, check_schema
 
 
 def _manifest(tmp_path: Path, module_id: str, program: str, *, timeout=1):
@@ -131,3 +132,11 @@ def test_a_failed_required_module_does_not_discard_other_modules(tmp_path, monke
     assert cells[0]["modules"] == {"Runnerlate": 1}
     assert routes == {"late": {"summary": {"ok": True}}}
     assert status["state"] == "failed"
+
+
+def test_status_record_says_why_a_module_failed(tmp_path, monkeypatch):
+    _, status = _run_cycle(tmp_path, monkeypatch, _manifest(tmp_path, "bad", "raise SystemExit(3)"))
+    entry = status["modules"]["bad"]
+    assert (entry["state"], entry["error"]) == ("failed", "module exited nonzero")
+    assert entry["duration_ms"] > 0
+    check_schema(STATUS_SCHEMA, status, "status record")

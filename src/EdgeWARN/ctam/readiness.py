@@ -32,7 +32,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from common.ingest.manifest import CycleInputManifest, StagedInput
 from util import fastjson
@@ -53,6 +53,9 @@ from .limits import (
     STATUS_SCHEMA_VERSION,
 )
 from .manifest import ModuleManifest, ModuleRequirement, Selector, parse_selector
+
+if TYPE_CHECKING:
+    from .runner import ModuleRunResult
 
 # --- Frozen vocabularies ----------------------------------------------------
 # Each tuple restates one enum from docs/ctam/schema/. They are duplicated
@@ -1052,9 +1055,11 @@ def _one_line(text: str) -> str:
 
 
 def _module_entry(
-    module: DiscoveredModule, evaluation: Mapping[str, Any] | None, state: str | None
+    module: DiscoveredModule, evaluation: Mapping[str, Any] | None,
+    result: ModuleRunResult | None,
 ) -> dict[str, Any]:
     manifest = module.manifest
+    state = result.state if result is not None else None
 
     if state is None:
         if module.state == STATE_INVALID:
@@ -1081,8 +1086,9 @@ def _module_entry(
         # explicitly: "Null when the manifest could not be parsed."
         "version": manifest.version if manifest is not None else None,
         "api_version": manifest.api_version if manifest is not None else None,
-        # Never launched in Phase 1, and the schema's null means exactly that.
-        "duration_ms": None,
+        # Null when the module was never launched.
+        "duration_ms": (round(result.duration_seconds * 1000)
+                        if result is not None and result.returncode is not None else None),
         "requirements_satisfied": (
             bool(evaluation["satisfied"]) if evaluation is not None else None
         ),
@@ -1100,7 +1106,9 @@ def _module_entry(
     if module.module_id in RESERVED_MODULE_IDS:
         entry["reserved"] = True
 
-    if module.reason:
+    if result is not None and result.reason:
+        entry["error"] = _one_line(result.reason)
+    elif module.reason:
         # The plan requires discovery to publish "an actionable path and reason".
         # The schema's redaction rule targets module-supplied content -- bearer
         # tokens, raw stdout -- and this text is host-authored: it is the
@@ -1119,7 +1127,7 @@ def cycle_status(
     started_at: datetime,
     finished_at: datetime | None = None,
     ctam_ready: bool | None = None,
-    module_states: Mapping[str, str] | None = None,
+    module_results: Iterable[ModuleRunResult] = (),
     publication: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a record validating against ``status-record.schema.json``.
@@ -1139,14 +1147,14 @@ def cycle_status(
         discovery.modules if isinstance(discovery, DiscoveryResult) else tuple(discovery)
     )
     evaluations = dict(evaluations or {})
-    module_states = dict(module_states or {})
+    results = {result.module_id: result for result in module_results}
 
     modules: dict[str, Any] = {}
     for module in modules_seq:
         modules[module.module_id] = _module_entry(
             module,
             evaluations.get(module.module_id),
-            module_states.get(module.module_id),
+            results.get(module.module_id),
         )
 
     record: dict[str, Any] = {

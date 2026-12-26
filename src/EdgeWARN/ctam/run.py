@@ -107,7 +107,6 @@ def _run_external_modules(cells, timestamp, json_path, input_manifest, *, frozen
             return cells, tuple(manifests.values()), (), {}, {}
         runner = ExternalModuleRunner(catalog=catalog, cells=cells, manifests=manifests)
         results = runner.run()
-        result_states = {result.module_id: result.state for result in results}
         evaluations = {
             module_id: readiness.evaluate_requirements(manifest, catalog)
             for module_id, manifest in manifests.items()
@@ -121,7 +120,7 @@ def _run_external_modules(cells, timestamp, json_path, input_manifest, *, frozen
             state=(readiness.CYCLE_STATE_FAILED if required_failed
                    else readiness.CYCLE_STATE_COMPLETED),
             started_at=datetime.now(timezone.utc), finished_at=datetime.now(timezone.utc),
-            module_states=result_states,
+            module_results=results,
         ))
         for result in results:
             _LOG.info(
