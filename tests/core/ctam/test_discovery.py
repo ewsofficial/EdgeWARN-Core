@@ -378,6 +378,21 @@ def test_case_insensitive_id_collision_invalidates_both_directories(tmp_path):
 # --------------------------------------------------------------------------
 
 
+def test_case_insensitive_name_collision_invalidates_every_enabled_module(tmp_path):
+    install(tmp_path, "aa", name="HailNet")
+    install(tmp_path, "bb", name="hailnet")
+    install(tmp_path, "cc", name="Other")
+    install(tmp_path, "dd", name="Other", enabled=False)
+
+    result = discover_modules(root=tmp_path)
+
+    assert states(result) == {
+        "aa": STATE_INVALID, "bb": STATE_INVALID,
+        "cc": STATE_DISCOVERED, "dd": STATE_SKIPPED_DISABLED,
+    }
+    assert "'bb'" in by_id(result, "aa").reason
+
+
 def test_a_property_belongs_to_the_longest_matching_module_id(tmp_path):
     def grant(key):
         return ("[[writes]]", 'resource = "stormcells.current"',

@@ -46,7 +46,8 @@ stable dependency-then-ID order:
 
 `stormprob` is the active reserved built-in id; an external manifest may depend
 on it but cannot claim it. Two module
-ids differing only by case invalidate **both** — the
+ids differing only by case, or two enabled modules with the same `name`
+ignoring case, invalidate **both** — the
 old registry silently picked a winner, which is precisely the failure this model
 exists to remove.
 

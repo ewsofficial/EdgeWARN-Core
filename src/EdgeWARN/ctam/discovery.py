@@ -86,6 +86,7 @@ def discover_modules(
     candidates = _scan(root)
     candidates = _reject_case_collisions(candidates)
     candidates = _reject_disabled(candidates)
+    candidates = _reject_name_collisions(candidates)
     candidates = _reject_foreign_properties(candidates)
     ordered = _order(candidates)
     ordered = _apply_capacity(ordered)
@@ -198,6 +199,29 @@ def _reject_disabled(candidates: list[DiscoveredModule]) -> list[DiscoveredModul
                 )
             )
             continue
+        result.append(candidate)
+    return result
+
+
+def _reject_name_collisions(candidates: list[DiscoveredModule]) -> list[DiscoveredModule]:
+    """Enabled modules with one ``name`` would overwrite each other's ``modules.<name>``."""
+    groups: dict[str, list[DiscoveredModule]] = {}
+    for candidate in candidates:
+        if candidate.state == STATE_DISCOVERED:
+            groups.setdefault(candidate.manifest.name.casefold(), []).append(candidate)
+
+    result: list[DiscoveredModule] = []
+    for candidate in candidates:
+        if candidate.state == STATE_DISCOVERED:
+            others = sorted(m.module_id for m in groups[candidate.manifest.name.casefold()]
+                            if m is not candidate)
+            if others:
+                candidate = _invalidate(
+                    candidate,
+                    f"module name {candidate.manifest.name!r} collides case-insensitively "
+                    f"with module {', '.join(repr(o) for o in others)}; names must be "
+                    f"unique ignoring case, so rename one of them",
+                )
         result.append(candidate)
     return result
 
