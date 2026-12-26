@@ -46,7 +46,8 @@ stable dependency-then-ID order:
 
 `stormprob` is the active reserved built-in id; an external manifest may depend
 on it but cannot claim it. Two module
-ids differing only by case invalidate **both** — the
+ids differing only by case, or two enabled modules with the same `name`
+ignoring case, invalidate **both** — the
 old registry silently picked a winner, which is precisely the failure this model
 exists to remove.
 
@@ -60,14 +61,15 @@ exists to remove.
 | `version` | string | — required | Three-part `X.Y.Z` (`manifest.py:43`). |
 | `api_version` | string | — required | Digits only; must be `"1"` (`manifest.py:45`). |
 | `enabled` | bool | `true` | `false` means `skipped_disabled` at discovery. |
-| `required` | bool | `false` | `true` marks a failure in the CTAM status record; the current integration caller isolates the exception and continues publication. |
+| `required` | bool | `false` | `true` marks a failure in the CTAM status record; the output of the other modules is still published. |
 | `scope` | string | `"stormcells"` | `stormcells` or `cycle`. |
 | `entrypoint` | string array | — required | Argument vector, never a shell string. Only `{python}` is expanded. Absolute paths, shell metacharacters, and paths escaping the module directory are rejected at discovery (`manifest.py:494`). |
 | `timeout_seconds` | int | `10` | Bounded 1–30 seconds (`limits.py:46`). |
 | `after` | string array | `[]` | Module ids that must run first; `stormprob` is always legal and precedes external modules. Self-dependency rejected here; cycles are detected by discovery. |
 | `requires = []` or `[[requires]]` | array/table list | — required for enabled modules | Declare no host inputs explicitly, or list each input; see below. |
-| `[[writes]]` | table list | `[]` | Declared output locations; see below. Optional, but a module must declare at least one `[[writes]]` or `[[public_routes]]` block. Without writes, every stormcell or history patch is `forbidden_path`. |
+| `[[writes]]` | table list | `[]` | Declared output locations; see below. Optional, but a module must declare at least one `[[writes]]`, `[[public_routes]]` or `[[grids]]` block. Without writes, every stormcell or history patch is `forbidden_path`. |
 | `[[public_routes]]` | table list | `[]` | Optional public JSON routes. Each requires a unique `id` and `description`; at most 16 are allowed. |
+| `[[grids]]` | table list | `[]` | Optional gridded output, one file per scan. Each requires a unique `id` (lowercase letter or digit, then `[a-z0-9_-]`, 1–64 chars) and a `description`; at most 4 are allowed. See [grids.md](grids.md). |
 
 ## Public routes
 
@@ -87,6 +89,11 @@ may not contain control characters. Duplicate ids or more than 16 declarations
 make only that module invalid. Modules stage finite JSON through
 `CTAMClient.register_route()` and the representation becomes eligible for
 publication only when the module transaction commits.
+
+The route id `ui` is reserved for the module's
+[display description](module-development.md#describing-output-for-display). A
+module that already publishes other JSON there must rename that route: Core logs
+a warning today and will reject the upload in a later release.
 
 ## Requirement selectors
 

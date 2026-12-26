@@ -397,6 +397,76 @@
           }
         }
       }
+    },
+    "/api/v3/modules/{moduleId}/grids/{gridId}": {
+      "get": {
+        "operationId": "listModuleGridScans",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/moduleId"
+          },
+          {
+            "$ref": "#/components/parameters/gridId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scan times of one module grid, newest first. Empty when the grid is declared but has no scans.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GridScanCollectionEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceNotEnabled"
+          }
+        }
+      }
+    },
+    "/api/v3/modules/{moduleId}/grids/{gridId}/{timestamp}": {
+      "get": {
+        "operationId": "getModuleGrid",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/moduleId"
+          },
+          {
+            "$ref": "#/components/parameters/gridId"
+          },
+          {
+            "$ref": "#/components/parameters/timestamp"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One EWGRIDv1 file: an 80-byte little-endian header, then one gzip stream of row-major values. A quiet scan is the header alone.",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "304": {
+            "description": "Not modified"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceNotEnabled"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -661,6 +731,26 @@
             }
           }
         }
+      },
+      "GridScanCollectionEnvelope": {
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^\\d{8}-\\d{6}$"
+            }
+          },
+          "meta": {
+            "type": "object"
+          }
+        }
       }
     },
     "parameters": {
@@ -751,6 +841,15 @@
         "schema": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+        }
+      },
+      "gridId": {
+        "name": "gridId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
         }
       }
     },

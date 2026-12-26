@@ -1,0 +1,26 @@
+schema_version = 1
+id = "reflectivity_change"
+name = "ReflectivityChange"
+version = "1.0.0"
+api_version = "1"
+enabled = true
+required = false
+scope = "cycle"
+entrypoint = ["{python}", "main.py"]
+timeout_seconds = 30
+
+[[public_routes]]
+id = "ui"
+description = "Display description"
+
+[[grids]]
+id = "change"
+description = "Composite reflectivity change since the last scan"
+
+[[requires]]
+selector = "input:MRMS:MergedReflectivityQCComposite_00.50:current"
+required = true
+
+[[requires]]
+selector = "input:MRMS:MergedReflectivityQCComposite_00.50:previous"
+required = true

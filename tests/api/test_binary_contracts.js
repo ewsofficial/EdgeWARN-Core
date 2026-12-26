@@ -21,6 +21,26 @@ const COPIES = [
   ['nexrad/KTLH/0.5/KTLH_DBZH_0.5_20260317-200000.bin.gz', 'gui/NEXRAD/KTLH/0.5/KTLH_DBZH_0.5_20260317-200000.bin.gz'],
 ];
 
+const EWGRID_CASES = ['uint8', 'uint8_scaled', 'int16_signed', 'empty'];
+const EWGRID_DTYPES = { 1: ['uint8', 1, 'readUInt8'], 2: ['int16', 2, 'readInt16LE'] };
+const gridId = (name) => name.replace('_', '-');
+for (const name of EWGRID_CASES) COPIES.push([`ewgrid/${name}.bin.gz`, `data/ctam/public/grids/fixtures/${gridId(name)}/${TIMESTAMP}.bin.gz`]);
+
+// Written from docs/ctam/grids.md alone; shares nothing with the Python encoder.
+function decodeEwgrid(file) {
+  expect(file.subarray(0, 8).toString('latin1')).toBe('EWGRIDv1');
+  const [dtype, size, read] = EWGRID_DTYPES[file.readUInt8(16)];
+  const nodata = file.readUInt8(17) & 1 ? file.readInt32LE(20) : null;
+  const [scale, offset, first_lat, first_lon, dlat, dlon] = [24, 32, 40, 48, 56, 64].map((at) => file.readDoubleLE(at));
+  const rows = file.readUInt32LE(72); const cols = file.readUInt32LE(76);
+  const header = { validUnixMs: Number(file.readBigUInt64LE(8)), dtype, nodata, scale, offset, first_lat, first_lon, dlat, dlon, rows, cols };
+  if (!rows) { expect(file.length).toBe(80); return { ...header, stored: [], displayed: [] }; }
+  const body = zlib.gunzipSync(file.subarray(80));
+  expect(body.length).toBe(rows * cols * size);
+  const stored = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (__, c) => body[read]((r * cols + c) * size)));
+  return { ...header, stored, displayed: stored.map((row) => row.map((value) => (value === nodata ? null : value * scale + offset))) };
+}
+
 const fixtureBytes = (relative) => fs.readFile(new URL(relative, FIXTURES));
 const fixtureJson = async (relative) => JSON.parse(await fs.readFile(new URL(relative, FIXTURES), 'utf8'));
 
@@ -49,9 +69,11 @@ describe('binary producer/consumer contracts through the real API', () => {
     }
     // v3 owner gates require an active heartbeat per service (decomposition
     // phases 3-5); without them the nexrad routes return 503.
-    const heartbeat = (service) => JSON.stringify({ schema_version: 1, service, pid: 1, run_id: 'test-run', updated_at: new Date().toISOString(), phase: 'supervising', degraded_children: [] });
+    for (const name of EWGRID_CASES) await fs.writeFile(path.join(baseDir, `data/ctam/public/grids/fixtures/${gridId(name)}/index.json`), JSON.stringify({ timestamps: [TIMESTAMP], lastUpdated: '2026-03-17T20:01:00+00:00' }));
+    const heartbeat = (service) => JSON.stringify({ schema_version: 1, service, pid: 1, run_id: 'test-run', updated_at: new Date().toISOString(), last_successful_activity: new Date().toISOString(), phase: 'supervising', degraded_children: [] });
     await fs.mkdir(path.join(baseDir, 'state', 'realtime', 'services'), { recursive: true });
     await fs.writeFile(path.join(baseDir, 'state', 'realtime', 'services', 'nexrad.json'), heartbeat('nexrad'));
+    await fs.writeFile(path.join(baseDir, 'state', 'realtime', 'services', 'edgewarn.json'), heartbeat('edgewarn'));
     ({ app } = await createApp({ env: { EDGEWARN_BASE_DIR: baseDir, RATE_LIMIT_MAX_SEC: '0', RATE_LIMIT_MAX_MIN: '0' }, argv: [] }));
   });
 
@@ -64,6 +86,13 @@ describe('binary producer/consumer contracts through the real API', () => {
   
 
   
+
+  it.each(EWGRID_CASES)('serves the EWGRIDv1 %s file and decodes the same values as Python', async (name) => {
+    const reference = await fixtureBytes(`ewgrid/${name}.bin.gz`);
+    const response = await request(app).get(`/api/v3/modules/fixtures/grids/${gridId(name)}/${TIMESTAMP}`).expect(200).expect('Content-Type', 'application/octet-stream');
+    expect(Buffer.compare(response.body, reference)).toBe(0);
+    expect(decodeEwgrid(response.body)).toEqual((await fixtureJson('ewgrid/expected.json'))[name]);
+  });
 
   it('serves the NEXRAD variable bin gzip bytes and decodes its documented layout', async () => {
     const reference = await fixtureBytes('nexrad/KTLH/0.5/KTLH_DBZH_0.5_20260317-200000.bin.gz');

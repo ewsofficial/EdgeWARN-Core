@@ -14,3 +14,8 @@ invalid at discovery and excluded from the runnable set. After successful
 Bearer authentication, a request carrying an unsupported version receives
 HTTP 426. The current OpenAPI artifact does not yet document that header or
 426 response.
+
+Additions within v1 are announced in `allowed_operations` of `GET /cycle`. Grids
+use this: a module uploads a grid only when the list includes `publish_grids`. An
+older Core ignores `[[grids]]` in the manifest and does not list the operation, so
+the same module runs on both.

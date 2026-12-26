@@ -378,6 +378,38 @@ def test_case_insensitive_id_collision_invalidates_both_directories(tmp_path):
 # --------------------------------------------------------------------------
 
 
+def test_case_insensitive_name_collision_invalidates_every_enabled_module(tmp_path):
+    install(tmp_path, "aa", name="HailNet")
+    install(tmp_path, "bb", name="hailnet")
+    install(tmp_path, "cc", name="Other")
+    install(tmp_path, "dd", name="Other", enabled=False)
+
+    result = discover_modules(root=tmp_path)
+
+    assert states(result) == {
+        "aa": STATE_INVALID, "bb": STATE_INVALID,
+        "cc": STATE_DISCOVERED, "dd": STATE_SKIPPED_DISABLED,
+    }
+    assert "'bb'" in by_id(result, "aa").reason
+
+
+def test_a_property_belongs_to_the_longest_matching_module_id(tmp_path):
+    def grant(key):
+        return ("[[writes]]", 'resource = "stormcells.current"',
+                f'json_pointer = "/features/*/properties/{key}"')
+
+    install(tmp_path, "foo", extra=grant("foo_bar_x"))
+    install(tmp_path, "foo_bar", extra=grant("foo_bar_x"))
+    install(tmp_path, "foo_baz", extra=grant("foo_baz_x"))
+
+    result = discover_modules(root=tmp_path)
+
+    assert ids(result) == ["foo_bar", "foo_baz", "foo"]
+    assert by_id(result, "foo").state == STATE_INVALID
+    assert "'foo_bar'" in by_id(result, "foo").reason
+    assert [m.module_id for m in result.runnable] == ["foo_bar", "foo_baz"]
+
+
 def test_after_naming_an_uninstalled_module_is_invalid(tmp_path):
     """Launching anyway would run the module without the input it declared.
 

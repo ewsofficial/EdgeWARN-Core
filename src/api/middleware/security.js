@@ -10,6 +10,9 @@ export function securityMiddleware(policy) {
     compression({
       filter(req, res) {
         const type = res.getHeader('Content-Type');
+        // Binary artifacts are already compressed. Compressing one again would also
+        // drop its Content-Length.
+        if (typeof type === 'string' && /^application\/octet-stream/i.test(type)) return false;
         const skipMedia = policy.compression_skip_media;
         const mediaPattern = new RegExp(`^${skipMedia.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('\\*', '.*')}$`, 'i');
         return !(typeof type === 'string' && mediaPattern.test(type)) && compression.filter(req, res);

@@ -20,6 +20,12 @@ the runner all need them and none of those should import each other for them.
 
 from __future__ import annotations
 
+from .sdk.grid import (  # noqa: F401 - re-exported; the SDK may not import Core
+    MAX_GRID_FILE_BYTES,
+    MAX_GRID_TOTAL_BYTES,
+    MAX_GRID_VALUE_BYTES,
+)
+
 # --- Protocol and schema identity -------------------------------------------
 # `api_version` is `{"const": "1"}` in docs/ctam/schema/status-record.schema.json
 # and the internal API is mounted at /internal/ctam/v1. A module declaring an
@@ -60,6 +66,10 @@ MAX_PUBLIC_ROUTE_PAYLOAD_BYTES = 1048576
 MAX_PUBLIC_ROUTE_TOTAL_BYTES = 4194304
 MAX_PUBLIC_ROUTE_DEPTH = 8
 
+# Grid declaration limit. The byte limits are imported from the SDK above, which
+# enforces them before upload.
+MAX_GRIDS_PER_MODULE = 4
+
 # --- Runtime-enforced limits, declared here so discovery can pre-reject ------
 # Rows "Default history read window" and "Maximum history read window". The
 # maximum is a read-side clamp at runtime, but a manifest asking for more
@@ -73,6 +83,10 @@ MAX_STREAMED_FILE_BYTES = 268435456
 # Runtime request and stream bounds.  See the identically named rows in
 # docs/ctam/internal-api-limits.md.
 MAX_REQUEST_BODY_BYTES = 1048576
+MAX_PATCH_VALUE_DEPTH = 8
+
+# Row "External module time budget per cycle". Exceeding it only logs a warning.
+MODULE_TIME_BUDGET_SECONDS = 30
 STREAM_CHUNK_BYTES = 1048576
 
 # --- Reserved names ---------------------------------------------------------

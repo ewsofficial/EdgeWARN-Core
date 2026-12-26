@@ -98,6 +98,32 @@ def test_last_known_good_survives_later_module_failure(data_root):
     assert public_root / "modules" / "cellstats" / "summary.json" not in payloads
 
 
+def test_failed_run_after_a_version_change_keeps_the_last_committed_route(data_root):
+    """The registry names the new version while the payload keeps the old one.
+
+    tests/api/test_modules_phase7.js proves the API serves exactly this pair; it
+    used to list the route as available and answer 503 INVALID_ARTIFACT.
+    """
+    public_root = data_root / "ctam" / "public"
+    description = {"schema": 1, "title": "CellStats"}
+    routes = (PublicRoute("ui", "Display description"),)
+    first = _result([_manifest(routes=routes)], {"cellstats": {"ui": description}})
+    CTAMPublicationCoordinator(data_root / "journals").publish(
+        integrate_pipeline._public_route_payloads("2026-09-15T12:00:00+00:00", first))
+
+    failed = _result([_manifest(routes=routes, version="1.1.0")], {}, cycle_id="20260915-120200")
+    CTAMPublicationCoordinator(data_root / "journals").publish(
+        integrate_pipeline._public_route_payloads("2026-09-15T12:02:00+00:00", failed))
+
+    [module] = json.loads((public_root / "registry.json").read_text())["modules"]
+    assert module["version"] == "1.1.0"
+    assert module["routes"][0]["available"] is True
+    kept = json.loads((public_root / "modules" / "cellstats" / "ui.json").read_text())
+    assert kept["module_version"] == "1.0.0"
+    assert kept["cycle_id"] == "20260915-120000"
+    assert kept["data"] == description
+
+
 def test_removed_declaration_is_no_longer_addressable(data_root):
     public_root = data_root / "ctam" / "public"
     stale_dir = public_root / "modules" / "cellstats"

@@ -600,6 +600,47 @@ def _public_route_payloads(timestamp, ctam_result):
     return payloads
 
 
+def _publish_grids(timestamp, ctam_result, field_payload, remove_old_cells, *, disable_stormprob):
+    """Publish committed module grids and StormProb's field as a grid.
+
+    Nothing here may fail the cycle, whose JSON is already in place.
+    """
+    try:
+        from EdgeWARN.api_integration.config import (
+            remove_old_cells_realtime,
+            stormprob_field_max_age_minutes,
+        )
+        from EdgeWARN.ctam.grid_store import publish_grids
+        from EdgeWARN.stormprob import field as stormprob_field
+
+        grids = {}
+        declared = None
+        if ctam_result is not None:
+            grids = {(module_id, grid_id): payload
+                     for module_id, files in ctam_result.committed_grids.items()
+                     for grid_id, payload in files.items()}
+            declared = {(manifest.module_id, grid.grid_id)
+                        for manifest in ctam_result.manifests for grid in manifest.grids}
+        root = fs.DATA_DIR / "ctam" / "public" / "grids"
+        if field_payload is not None:
+            try:
+                grids[stormprob_field.GRID_KEY] = stormprob_field.as_grid(field_payload)
+            except Exception as exc:
+                io_manager.write_warning(f"Failed to encode the StormProb grid: {exc}")
+        # StormProb is built in, so no manifest declares its grid. Like its field
+        # index, the grid stays listed while a restart has StormProb disabled.
+        if declared is not None and (
+                not disable_stormprob or root.joinpath(*stormprob_field.GRID_KEY).is_dir()):
+            declared.add(stormprob_field.GRID_KEY)
+        expire = remove_old_cells_realtime() if remove_old_cells is None else remove_old_cells
+        publish_grids(
+            root, stormprob_field.cycle_key(timestamp), grids, declared=declared,
+            max_age_minutes=stormprob_field_max_age_minutes() if expire else None,
+            warn=io_manager.write_warning)
+    except Exception as exc:
+        io_manager.write_warning(f"Failed to publish CTAM grids: {exc}")
+
+
 def _publish_cycle(handler, timestamp, cells, json_path, remove_old_cells, input_manifest=None,
                    ctam_result=None, *, disable_stormprob=False):
     """Commit StormProb inputs, then publish derived JSON and indexes."""
@@ -687,6 +728,8 @@ def _publish_cycle(handler, timestamp, cells, json_path, remove_old_cells, input
                 io_manager.write_warning(
                     f"Failed to publish StormProb probability field: {exc}"
                 )
+        _publish_grids(timestamp, ctam_result, field_payload, remove_old_cells,
+                       disable_stormprob=disable_stormprob)
         field_publish_seconds = time.perf_counter() - field_started
         index_started = time.perf_counter()
         try:

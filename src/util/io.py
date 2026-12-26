@@ -203,6 +203,12 @@ class IOManager:
                             f"/api/v3/modules/{module.manifest.module_id}/{route.route_id} "
                             f"({route.description})"
                         )
+                    for grid in module.manifest.grids:
+                        print(
+                            f"     grid {grid.grid_id} -> "
+                            f"/api/v3/modules/{module.manifest.module_id}/grids/{grid.grid_id} "
+                            f"({grid.description})"
+                        )
 
         total = len(result.modules)
         if failures:

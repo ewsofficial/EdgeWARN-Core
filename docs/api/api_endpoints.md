@@ -57,11 +57,18 @@ outages; service `active`/`degraded` passes. Collections paginate with opaque
   routes: [{id, description, href, available}]}`; 400/404.
 - `GET /api/v3/modules/{moduleId}/{routeId}` — committed artifact
   `data/ctam/public/modules/{id}/{routeId}.json`;
-  `meta: {moduleId, moduleVersion, routeId, cycleId, publishedAt}`; 404 unknown
+  `meta: {moduleId, moduleVersion, routeId, cycleId, publishedAt}`, where
+  `moduleVersion` is the version that produced the payload; 404 unknown
   route; **503 `MODULE_ROUTE_UNAVAILABLE`** when `available: false` or the
   artifact is missing; malformed → 503 `INVALID_ARTIFACT`. Module lists come
   from Core's publication; CTAM itself is documented in
   [CTAM](../ctam/README.md).
+- `GET /api/v3/modules/{moduleId}/grids/{gridId}` — collection of scan times from
+  `data/ctam/public/grids/{moduleId}/{gridId}/index.json`, newest first;
+  `cursor`/`limit`; 404 unknown grid; malformed index → 503 `INVALID_ARTIFACT`.
+- `GET /api/v3/modules/{moduleId}/grids/{gridId}/{timestamp}` — binary `EWGRIDv1`
+  file (see [CTAM grids](../ctam/grids.md)); `application/octet-stream`, `ETag`,
+  `304`, `HEAD`, immutable cache; 400/404/503.
 
 **Radar** (service `nexrad`; gated):
 

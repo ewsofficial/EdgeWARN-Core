@@ -165,7 +165,7 @@ def _raw_declaration_errors(
         try:
             with path.open("rb") as handle:
                 raw = tomllib.load(handle)
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
             errors.append(f"{path}: {exc}")
             continue
         module_enabled = raw.get("enabled", True)
@@ -194,7 +194,7 @@ def _explicitly_disabled(path: Path) -> bool:
     try:
         with path.open("rb") as handle:
             return tomllib.load(handle).get("enabled") is False
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
         return False
 
 

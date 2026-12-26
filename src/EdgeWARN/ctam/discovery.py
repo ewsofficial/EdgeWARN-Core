@@ -86,6 +86,8 @@ def discover_modules(
     candidates = _scan(root)
     candidates = _reject_case_collisions(candidates)
     candidates = _reject_disabled(candidates)
+    candidates = _reject_name_collisions(candidates)
+    candidates = _reject_foreign_properties(candidates)
     ordered = _order(candidates)
     ordered = _apply_capacity(ordered)
     return DiscoveryResult(root=root, root_present=True, modules=tuple(ordered))
@@ -197,6 +199,52 @@ def _reject_disabled(candidates: list[DiscoveredModule]) -> list[DiscoveredModul
                 )
             )
             continue
+        result.append(candidate)
+    return result
+
+
+def _reject_name_collisions(candidates: list[DiscoveredModule]) -> list[DiscoveredModule]:
+    """Enabled modules with one ``name`` would overwrite each other's ``modules.<name>``."""
+    groups: dict[str, list[DiscoveredModule]] = {}
+    for candidate in candidates:
+        if candidate.state == STATE_DISCOVERED:
+            groups.setdefault(candidate.manifest.name.casefold(), []).append(candidate)
+
+    result: list[DiscoveredModule] = []
+    for candidate in candidates:
+        if candidate.state == STATE_DISCOVERED:
+            others = sorted(m.module_id for m in groups[candidate.manifest.name.casefold()]
+                            if m is not candidate)
+            if others:
+                candidate = _invalidate(
+                    candidate,
+                    f"module name {candidate.manifest.name!r} collides case-insensitively "
+                    f"with module {', '.join(repr(o) for o in others)}; names must be "
+                    f"unique ignoring case, so rename one of them",
+                )
+        result.append(candidate)
+    return result
+
+
+def _reject_foreign_properties(candidates: list[DiscoveredModule]) -> list[DiscoveredModule]:
+    """``foo_bar_x`` starts with both ``foo_`` and ``foo_bar_``: the longer id owns it."""
+    module_ids = {c.module_id for c in candidates}
+    result: list[DiscoveredModule] = []
+    for candidate in candidates:
+        if candidate.state == STATE_DISCOVERED:
+            for write in candidate.manifest.writes:
+                _, _, key = write.json_pointer.partition("*/properties/")
+                owners = [other for other in module_ids
+                          if len(other) > len(candidate.module_id)
+                          and (key == other or key.startswith(f"{other}_"))]
+                if owners:
+                    candidate = _invalidate(
+                        candidate,
+                        f"module {candidate.module_id!r} declares property {key!r}, which "
+                        f"belongs to installed module {max(owners, key=len)!r}; rename the "
+                        f"property",
+                    )
+                    break
         result.append(candidate)
     return result
 

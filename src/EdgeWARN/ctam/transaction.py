@@ -8,6 +8,7 @@ filesystem dependency so every caller uses the same rules.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import uuid
@@ -16,9 +17,20 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from .manifest import ModuleManifest, PUBLIC_ROUTE_ID_PATTERN
-from .limits import MAX_PUBLIC_ROUTE_DEPTH, MAX_PUBLIC_ROUTE_PAYLOAD_BYTES, MAX_PUBLIC_ROUTE_TOTAL_BYTES
+from .display import description_problems
+from .limits import (
+    MAX_GRID_TOTAL_BYTES,
+    MAX_PATCH_VALUE_DEPTH,
+    MAX_PUBLIC_ROUTE_DEPTH,
+    MAX_PUBLIC_ROUTE_PAYLOAD_BYTES,
+    MAX_PUBLIC_ROUTE_TOTAL_BYTES,
+)
 from .api.models import APIError
+from .sdk.grid import GridError, check_grid
+from .sdk.ui_description import UI_ROUTE_ID
 
+_LOG = logging.getLogger(__name__)
+_MAX_LOGGED_PROBLEMS = 5
 _PATCH_OPS = frozenset({"add", "replace", "test"})
 _RESERVED_MODULE_KEYS = frozenset({"stormprob", "_grid_outputs"})
 
@@ -112,18 +124,21 @@ def _json_safe(value: Any) -> None:
         raise APIError("request_too_large", "patch value exceeds the CTAM API limit", 413)
 
 
+def _deeper_than(value: Any, limit: int) -> bool:
+    """Stops at the limit, so that a hostile value cannot exhaust the stack."""
+    if isinstance(value, Mapping):
+        value = value.values()
+    elif not isinstance(value, (list, tuple)):
+        return False
+    return limit == 0 or any(_deeper_than(child, limit - 1) for child in value)
+
+
 def _json_payload(value: Any) -> tuple[Any, int]:
-    def depth(item: Any) -> int:
-        if isinstance(item, Mapping):
-            return 1 + max((depth(child) for child in item.values()), default=0)
-        if isinstance(item, (list, tuple)):
-            return 1 + max((depth(child) for child in item), default=0)
-        return 0
     try:
         encoded = json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise APIError("invalid_patch", "route payload must be finite JSON data", 400) from exc
-    if depth(value) > MAX_PUBLIC_ROUTE_DEPTH:
+    if _deeper_than(value, MAX_PUBLIC_ROUTE_DEPTH):
         raise APIError("invalid_patch", "route payload exceeds the maximum JSON nesting depth", 400)
     if len(encoded) > MAX_PUBLIC_ROUTE_PAYLOAD_BYTES:
         raise APIError(
@@ -160,6 +175,7 @@ class ModuleTransaction:
     staged_history: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
     alerts: list[dict[str, Any]] = field(default_factory=list)
     staged_routes: dict[str, Any] = field(default_factory=dict)
+    staged_grids: dict[str, bytes] = field(default_factory=dict)
     sealed: bool = False
     abandoned: bool = False
     commit_result: dict[str, Any] | None = None
@@ -199,7 +215,7 @@ class CTAMTransactionService:
             )
 
     def revoke_after_contract_violation(self, module_id: str, checkpoint) -> None:
-        """Discard even sealed work if a module used an undeclared input."""
+        """Discard even sealed work of a module that did not complete."""
         with self._lock:
             self.cells, self.histories, self.cell_revisions, self.history_revisions = checkpoint
             tx = self._transaction(module_id)
@@ -207,6 +223,7 @@ class CTAMTransactionService:
             tx.staged_history.clear()
             tx.alerts.clear()
             tx.staged_routes.clear()
+            tx.staged_grids.clear()
             tx.sealed = False
             tx.abandoned = True
             tx.commit_result = None
@@ -267,6 +284,7 @@ class CTAMTransactionService:
     def _stage(self, manifest, destination, operations, *, resource, existing):
         if not isinstance(operations, Sequence) or isinstance(operations, (str, bytes)) or not operations:
             raise APIError("invalid_patch", "operations must be a non-empty array", 400)
+        accepted = []
         for operation in operations:
             if not isinstance(operation, Mapping) or operation.get("op") not in _PATCH_OPS:
                 raise APIError(
@@ -279,6 +297,10 @@ class CTAMTransactionService:
             if operation["op"] in {"add", "replace", "test"} and "value" not in operation:
                 raise APIError("invalid_patch", "patch operation requires value", 400)
             if "value" in operation:
+                if _deeper_than(operation["value"], MAX_PATCH_VALUE_DEPTH):
+                    raise APIError(
+                        "invalid_patch", "patch value exceeds the maximum JSON nesting depth",
+                        400, pointer=operation["path"], limit=MAX_PATCH_VALUE_DEPTH)
                 _json_safe(operation["value"])
             if segments[0] == "properties" and segments[1] in existing.get("properties", {}):
                 # A pre-existing key is host-owned unless this module owns it
@@ -291,7 +313,8 @@ class CTAMTransactionService:
                     raise APIError(
                         "forbidden_path", "modules cannot overwrite host-owned properties",
                         403, pointer=operation.get("path"))
-            destination.append(deepcopy(dict(operation)))
+            accepted.append(deepcopy(dict(operation)))
+        destination.extend(accepted)
 
     def stage_alert(self, module_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -325,8 +348,56 @@ class CTAMTransactionService:
                     "request_too_large",
                     "staged routes exceed the per-module aggregate limit",
                     413, limit=MAX_PUBLIC_ROUTE_TOTAL_BYTES)
+            if route_id == UI_ROUTE_ID:
+                self._warn_about_description(module_id, candidate)
             tx.staged_routes[route_id] = candidate
             return {"route_id": route_id, "bytes": byte_count}
+
+    def _warn_about_description(self, module_id: str, description: Any) -> None:
+        """Report a bad display description without refusing it.
+
+        ``ui`` only recently became a reserved route id, so a module may still
+        publish unrelated JSON there. The next release answers 400 instead.
+        """
+        problems = description_problems(self.manifests[module_id], description)
+        if problems:
+            shown = "; ".join(problems[:_MAX_LOGGED_PROBLEMS])
+            _LOG.warning(
+                "CTAM module %r uploaded an invalid display description "
+                "(%d problem(s)); a later release will reject it: %s",
+                module_id, len(problems), shown)
+
+    def _require_declared_grid(self, module_id: str, grid_id: str) -> ModuleTransaction:
+        tx = self._transaction(module_id)
+        self._require_open(tx)
+        if grid_id not in {grid.grid_id for grid in self.manifests[module_id].grids}:
+            raise APIError(
+                "grid_not_declared", "grid is not declared by the caller's manifest", 403)
+        return tx
+
+    def stage_grid(
+        self, module_id: str, grid_id: str, payload: bytes, *, valid_unix_ms: int,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._require_declared_grid(module_id, grid_id)
+        # Inflating a large grid takes a while, so it must not hold the lock that
+        # every other request needs.
+        try:
+            header = check_grid(payload, valid_unix_ms=valid_unix_ms)
+        except GridError as exc:
+            if exc.limit is not None:
+                raise APIError("request_too_large", str(exc), 413, limit=exc.limit) from exc
+            raise APIError("invalid_grid", str(exc), 400) from exc
+        with self._lock:
+            tx = self._require_declared_grid(module_id, grid_id)
+            others = sum(len(value) for key, value in tx.staged_grids.items() if key != grid_id)
+            if others + len(payload) > MAX_GRID_TOTAL_BYTES:
+                raise APIError(
+                    "request_too_large", "staged grids exceed the per-module aggregate limit",
+                    413, limit=MAX_GRID_TOTAL_BYTES)
+            tx.staged_grids[grid_id] = payload
+            return {"grid_id": grid_id, "bytes": len(payload),
+                    "rows": header.rows, "cols": header.cols}
 
     def transaction(self, module_id: str) -> dict[str, Any]:
         with self._lock:
@@ -345,6 +416,7 @@ class CTAMTransactionService:
         route_bytes = sum(
             len(json.dumps(value, allow_nan=False, separators=(",", ":")).encode("utf-8"))
             for value in tx.staged_routes.values())
+        grid_bytes = sum(map(len, tx.staged_grids.values()))
         touched_keys = (
             *tx.staged_cells,
             *(key for key, _ in tx.staged_history),
@@ -353,7 +425,7 @@ class CTAMTransactionService:
             {int(key) if key.isdigit() else key for key in touched_keys}, key=str)
         staged_bytes = len(json.dumps(
             [*tx.staged_cells.values(), *tx.staged_history.values(), tx.alerts],
-            allow_nan=False, default=str).encode()) + route_bytes
+            allow_nan=False, default=str).encode()) + route_bytes + grid_bytes
         commit_result = tx.commit_result or {}
         return {
             "transaction_id": tx.transaction_id,
@@ -365,6 +437,8 @@ class CTAMTransactionService:
                 "alerts": len(tx.alerts),
                 "routes": len(tx.staged_routes),
                 "route_bytes": route_bytes,
+                "grids": len(tx.staged_grids),
+                "grid_bytes": grid_bytes,
                 "cells_touched": cells_touched,
                 "bytes": staged_bytes,
             },
@@ -386,6 +460,7 @@ class CTAMTransactionService:
             tx.staged_history.clear()
             tx.alerts.clear()
             tx.staged_routes.clear()
+            tx.staged_grids.clear()
             tx.abandoned = True
             return self._transaction_snapshot(module_id)
 
@@ -441,6 +516,15 @@ class CTAMTransactionService:
                 module_id: deepcopy(tx.staged_routes)
                 for module_id, tx in self.transactions.items()
                 if tx.sealed and tx.staged_routes
+            }
+
+    def committed_grids(self) -> dict[str, dict[str, bytes]]:
+        """Committed grid files keyed by authenticated module and grid id."""
+        with self._lock:
+            return {
+                module_id: dict(tx.staged_grids)
+                for module_id, tx in self.transactions.items()
+                if tx.sealed and tx.staged_grids
             }
 
     @staticmethod

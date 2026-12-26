@@ -14,7 +14,7 @@ without changing the document is meant to fail here.
 The identifier constants have no table row -- they are protocol identity, not
 bounds -- so they are tied to the frozen Phase 0 schemas under
 ``docs/ctam/schema/`` instead. No schema file is added: the schema directory is
-asserted elsewhere to be an exact 7-item set.
+asserted elsewhere to be an exact set.
 """
 
 from __future__ import annotations
@@ -61,7 +61,13 @@ TIES = {
     "MAX_MODULE_ID_LENGTH": "Maximum module ID length",
     "DEFAULT_HISTORY_WINDOW": "Default history read window",
     "MAX_HISTORY_WINDOW": "Maximum history read window",
+    "MAX_PATCH_VALUE_DEPTH": "Maximum patch value depth below the operation path",
     "MAX_STREAMED_FILE_BYTES": "Maximum streamed file size",
+    "MAX_GRIDS_PER_MODULE": "Maximum grids per module",
+    "MAX_GRID_VALUE_BYTES": "Maximum grid values, uncompressed",
+    "MAX_GRID_FILE_BYTES": "Maximum grid file",
+    "MAX_GRID_TOTAL_BYTES": "Maximum aggregate grid files per module",
+    "MODULE_TIME_BUDGET_SECONDS": "External module time budget per cycle",
 }
 
 

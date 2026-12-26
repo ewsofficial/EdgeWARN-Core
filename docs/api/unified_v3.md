@@ -44,6 +44,8 @@ middleware behavior; where they disagree, OpenAPI and `src/api` win.
 | `/api/v3/modules` | `listModules` | Collection of published CTAM modules |
 | `/api/v3/modules/{moduleId}` | `getModule` | One CTAM module |
 | `/api/v3/modules/{moduleId}/{routeId}` | `getModuleRoute` | Committed CTAM route artifact |
+| `/api/v3/modules/{moduleId}/grids/{gridId}` | `listModuleGridScans` | Collection of scan times of one module grid, newest first |
+| `/api/v3/modules/{moduleId}/grids/{gridId}/{timestamp}` | `getModuleGrid` | Binary `EWGRIDv1` file (below) |
 | `/api/v3/radar-sites` | `listRadarSites` | Collection of NEXRAD sites; service-gated on `nexrad` |
 | `/api/v3/radar-sites/{siteId}/availability` | `getRadarAvailability` | Per-elevation scan/product listing; service-gated on `nexrad` |
 | `/api/v3/radar-sites/{siteId}/scans/{timestamp}/elevations/{elevation}/products/{productId}` | `getRadarField` | Binary NEXRAD `.bin.gz`; service-gated on `nexrad` |
@@ -88,7 +90,8 @@ middleware behavior; where they disagree, OpenAPI and `src/api` win.
     `[{timestamp, validTime, products[]}]`, scans newest first, `products`
     sorted, `{}` when none.
 - **Binary**: `/stormprob-fields/{timestamp}` and radar `.bin.gz` return raw
-  bytes (`application/gzip`); no JSON wrapper.
+  bytes (`application/gzip`), and module grids return raw bytes
+  (`application/octet-stream`); no JSON wrapper.
 - The raw OpenAPI document and radar bytes are the only exceptions to JSON
   enveloping. See `docs/api/data_keys.md` for backing-file shapes and
   `docs/api/unified_v3.md`-aligned schemas in OpenAPI.
@@ -115,9 +118,20 @@ count u32; flags u32; domain bounds 4×f32 (`first_lat`, `first_lon`, `dlat`,
 fraction of members covering the point at any time in T+0 to T+60. No
 calibration; no float plane.
 
+### CTAM module grids (`EWGRIDv1`)
+
+`/modules/{moduleId}/grids/{gridId}` lists the scan times of one module grid
+(`YYYYMMDD-HHMMSS`, newest first). A declared grid without scans returns an empty
+list; an unknown module or grid → 404; a malformed identifier → 400.
+`/modules/{moduleId}/grids/{gridId}/{timestamp}` streams the file as
+`application/octet-stream` with `ETag`, `304`, `HEAD`, and immutable caching, and is
+never compressed again. Both routes require the `edgewarn` service. The file format
+is in [CTAM grids](../ctam/grids.md). StormProb's swept field is also available
+here, as `stormprob` / `swept-probability`.
+
 ## Pagination
 
-Only the six collections accept `cursor` and `limit`. `limit` is
+Only the collections, module grid lists included, accept `cursor` and `limit`. `limit` is
 `1..api.pagination.max_limit` (default 1000) clamped, default
 `api.pagination.default_limit` (default 100); `query.limit_pattern`
 (default `^(?:[1-9][0-9]{0,2}|1000)$`) is enforced as a string. **Cursor is an

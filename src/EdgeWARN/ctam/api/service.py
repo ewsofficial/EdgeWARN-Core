@@ -12,6 +12,7 @@ from typing import Any, Mapping, Sequence
 from ..limits import API_VERSION, DEFAULT_HISTORY_WINDOW, MAX_HISTORY_WINDOW, MAX_STREAMED_FILE_BYTES
 from ..manifest import ModuleManifest
 from ..readiness import CTAMCycleCatalog, READY, evaluate_requirements
+from ..sdk.grid import cycle_unix_ms
 from .models import APIError
 from ..transaction import CTAMTransactionService
 
@@ -66,7 +67,12 @@ class CTAMReadService:
         manifest = self._manifest(module_id)
         admitted: set[str] = set()
         for requirement in manifest.requires:
-            admitted.update(entry.file_id for entry in self.catalog.resolve(requirement.selector))
+            selector = requirement.selector
+            admitted.update(entry.file_id for entry in self.catalog.resolve(selector))
+            if selector.kind == "input":
+                # Declared, but not in the catalog when this cycle lacks it: that is
+                # a 404 for the module to handle, not undeclared access.
+                admitted.add(f"input:{selector.family}:{selector.product}:{selector.role}")
         return admitted
 
     def _require_admitted(self, module_id: str, file_id: str) -> None:
@@ -97,7 +103,7 @@ class CTAMReadService:
             "ctam_ready": self.ctam_ready,
             "module_state": "running",
             "requirements_satisfied": evaluation["satisfied"],
-            "allowed_operations": (["read_files", "read_stormcells", "read_history", "patch_stormcells", "patch_history", "stage_alerts", "register_routes", "commit"] if self.transactions else ["read_files", "read_stormcells", "read_history"]),
+            "allowed_operations": (["read_files", "read_stormcells", "read_history", "patch_stormcells", "patch_history", "stage_alerts", "register_routes", "publish_grids", "commit"] if self.transactions else ["read_files", "read_stormcells", "read_history"]),
             "historical": self.catalog.historical,
             "cell_count": self.catalog.cell_count,
             "deadline": self.deadline.astimezone(timezone.utc).isoformat() if self.deadline else None,
@@ -185,6 +191,10 @@ class CTAMReadService:
 
     def stage_route(self, module_id: str, route_id: str, payload: Any) -> dict[str, Any]:
         return self._require_transactions().stage_route(module_id, route_id, payload)
+
+    def stage_grid(self, module_id: str, grid_id: str, payload: bytes) -> dict[str, Any]:
+        return self._require_transactions().stage_grid(
+            module_id, grid_id, payload, valid_unix_ms=cycle_unix_ms(self.catalog.cycle_id))
 
     def history(self, module_id: str, cell_id: str, *, limit: int = DEFAULT_HISTORY_WINDOW, since: str | None = None) -> dict[str, Any]:
         if limit < 1:

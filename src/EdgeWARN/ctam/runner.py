@@ -1,6 +1,10 @@
 """Out-of-process execution for discovered external CTAM modules."""
 from __future__ import annotations
 
+import contextlib
+import logging
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -8,13 +12,16 @@ from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from common.config.overlay import inherited_process_path
+from util.runtime.process_identity import set_parent_death_signal
 
 from .api import CTAMReadService, LoopbackCTAMServer
+from .limits import MODULE_TIME_BUDGET_SECONDS
 from .manifest import ModuleManifest
 from .readiness import CTAMCycleCatalog, evaluate_requirements
 from .transaction import CTAMTransactionService
 
 MAX_CAPTURE_BYTES = 65_536
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -99,7 +106,6 @@ class ExternalModuleRunner:
 
     def _run_module(self, module_id: str, manifest: ModuleManifest, server) -> ModuleRunResult:
         started = time.monotonic()
-        checkpoint = self.transactions.checkpoint()
         env = {
             "PATH": inherited_process_path(),
             "CTAM_API_URL": server.url,
@@ -110,9 +116,18 @@ class ExternalModuleRunner:
         try:
             process = subprocess.Popen(
                 self._argv(manifest), cwd=manifest.directory, env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            timed_out, stdout, stderr = self._communicate(
-                process, manifest.timeout_seconds)
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=True,
+                # The launcher signals Core's group, which no longer holds the module.
+                preexec_fn=set_parent_death_signal if os.name == "posix" else None)
+            try:
+                timed_out, stdout, stderr = self._communicate(
+                    process, manifest.timeout_seconds)
+            finally:
+                if os.name == "posix":
+                    # Children that the module left behind must not outlive it.
+                    with contextlib.suppress(OSError):
+                        os.killpg(process.pid, signal.SIGKILL)
             captured_out, captured_err = self._capture(stdout), self._capture(stderr)
             if timed_out:
                 return _result(
@@ -120,7 +135,6 @@ class ExternalModuleRunner:
                     captured_out, captured_err, "module exceeded manifest timeout")
             violations = self.service.contract_violations(module_id)
             if violations:
-                self.transactions.revoke_after_contract_violation(module_id, checkpoint)
                 return _result(
                     module_id, "failed", started, process.returncode,
                     captured_out, captured_err,
@@ -158,5 +172,23 @@ class ExternalModuleRunner:
                         reason="declared requirements are not satisfied",
                     ))
                     continue
-                results.append(self._run_module(module_id, manifest, server))
+                checkpoint = self.transactions.checkpoint()
+                result = self._run_module(module_id, manifest, server)
+                if result.state != "completed":
+                    # It may have committed before it failed, or still have a child.
+                    self.transactions.revoke_after_contract_violation(module_id, checkpoint)
+                results.append(result)
+        self._warn_over_budget(results)
         return tuple(results)
+
+    @staticmethod
+    def _warn_over_budget(results: Sequence[ModuleRunResult]) -> None:
+        """Report a slow module set. No module is stopped or skipped for it."""
+        total = sum(result.duration_seconds for result in results)
+        if total <= MODULE_TIME_BUDGET_SECONDS:
+            return
+        slowest = sorted(results, key=lambda result: result.duration_seconds, reverse=True)
+        _LOG.warning(
+            "CTAM external modules took %.1fs, over the %ds budget per cycle: %s",
+            total, MODULE_TIME_BUDGET_SECONDS,
+            ", ".join(f"{result.module_id}={result.duration_seconds:.1f}s" for result in slowest))

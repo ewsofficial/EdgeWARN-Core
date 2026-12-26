@@ -41,6 +41,8 @@
               "requirement_unmet",
               "forbidden_path",
               "route_not_declared",
+              "grid_not_declared",
+              "invalid_grid",
               "stale_revision",
               "conflict",
               "invalid_patch",

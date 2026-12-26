@@ -51,7 +51,7 @@ and then fails. The plan's per-module state set is `discovered`, `invalid`,
 | Maximum operations per PATCH request | 64 | operations | Runtime | Proposed; current code does not enforce it atomically. |
 | Maximum staged operations per module transaction | 1000 | operations | Runtime | Proposed; current code does not enforce the aggregate count. |
 | Maximum total staged payload per module transaction | 4194304 | bytes (4 MiB) | Runtime | Proposed; current code does not enforce the aggregate size. |
-| Maximum patch value depth below the operation path | 8 | levels | Runtime | Proposed; current code does not enforce depth. |
+| Maximum patch value depth below the operation path | 8 | levels | Runtime | Invalid-patch error. Nothing is staged. |
 | Maximum leaf values per patch operation value | 256 | values | Runtime | Proposed; current code does not enforce leaf count. |
 | Maximum module ID length | 128 | characters | Discovery | Manifest rejected, module `invalid`. |
 | Maximum public routes per module | 16 | routes | Discovery | Manifest rejected, module `invalid`. |
@@ -60,6 +60,11 @@ and then fails. The plan's per-module state set is `discovered`, `invalid`,
 | Maximum public route payload | 1048576 | bytes (1 MiB) | Runtime | Request-too-large error. Nothing is staged. |
 | Maximum aggregate public route payload per module | 4194304 | bytes (4 MiB) | Runtime | Request-too-large error. The prior staged routes survive. |
 | Maximum public route JSON depth | 8 | levels | Runtime | Invalid-patch error. Nothing is staged. |
+| Maximum grids per module | 4 | grids | Discovery | Manifest rejected, module `invalid`. |
+| Maximum grid values, uncompressed | 33554432 | bytes (32 MiB) | Runtime | Request-too-large error. The prior staged file survives. |
+| Maximum grid file | 8388608 | bytes (8 MiB) | Runtime | Request-too-large error. Replaces the request body limit on `PUT /grids/{gridId}`. |
+| Maximum aggregate grid files per module | 16777216 | bytes (16 MiB) | Runtime | Request-too-large error. The prior staged grids survive. |
+| External module time budget per cycle | 30 | seconds | Runner | Warning only: Core logs the total and each module's share. No module is stopped or skipped. |
 | Maximum `properties` key and string value length | 256 | characters | Runtime | Proposed; current code does not enforce this bound. |
 | Default history read window | 5 | entries | Runtime | Not applicable. |
 | Maximum history read window | 120 | entries | Runtime | The requested `limit` is clamped down to 120, not rejected. |
@@ -144,6 +149,29 @@ then calls `process.kill()` without a bounded join
 (`src/EdgeWARN/ctam/runner.py:61-65`). The 5-second then 1-second escalation in
 the supervisor is a separate process-management path and is not currently used
 by CTAM.
+
+### External module time budget
+
+External modules run one after another, so 8 modules at the 30-second maximum
+would take 4 minutes while scans arrive about every 2 minutes. The runner adds up
+the elapsed time of all external modules and logs one warning when the total passes
+the budget. The value is the stage ceiling proposed above; built-in StormProb time
+is not counted. Enforcing it could skip modules that work today, so it stays a
+warning.
+
+### Grids
+
+The four grid limits are proposals, not derived values.
+
+- 32 MiB of values fits CONUS at 0.01° as `uint8` (3500 × 7000 cells, 23.4 MiB).
+  The same area as `int16` (46.7 MiB) must be cropped or coarsened.
+- 8 MiB per file. A synthetic CONUS `uint8` grid with 300 noisy blobs compresses to
+  2.2 MiB, and an `int16` one at 0.02° to 2.1 MiB. Pure noise does not fit.
+- 16 MiB per module and cycle keeps one module from filling the disk.
+
+In a 4-core cloud container, encoding either grid took about 0.25 s and Core's
+upload check under 0.05 s with a 2 MiB memory peak. The limits still need a test on
+the production Xeon E5-2650 v3 and on a mid-range phone before they are final.
 
 ### Request body size
 

@@ -196,6 +196,15 @@ def test_unparsable_toml_is_reported_as_toml_not_as_a_missing_key(tmp_path):
     assert "not valid TOML" in str(excinfo.value)
 
 
+def test_a_manifest_that_is_not_utf8_is_reported_with_its_path(tmp_path):
+    """PowerShell's ``>`` writes UTF-16."""
+    manifest_path = write_module(tmp_path, "cellstats", MINIMAL)
+    manifest_path.write_bytes(MINIMAL.encode("utf-16"))
+    with pytest.raises(ManifestError, match="not valid TOML") as excinfo:
+        parse_manifest(manifest_path)
+    assert str(manifest_path) in str(excinfo.value)
+
+
 # --------------------------------------------------------------------------
 # schema_version and api_version
 # --------------------------------------------------------------------------
@@ -780,7 +789,7 @@ def test_manifest_with_no_output_is_rejected(tmp_path):
     """A module with neither writes nor public routes has nothing to contribute."""
     with pytest.raises(ManifestError) as excinfo:
         parse_manifest(write_module(tmp_path, "cellstats", NO_WRITES))
-    assert "no [[writes]] or [[public_routes]] blocks" in str(excinfo.value)
+    assert "no [[writes]], [[public_routes]] or [[grids]] blocks" in str(excinfo.value)
 
 
 def test_route_only_manifest_needs_no_writes(tmp_path):
@@ -920,6 +929,15 @@ def test_rejected_write_pointer(tmp_path, resource, pointer, why):
     with pytest.raises(ManifestError) as excinfo:
         parse_manifest(write_module(tmp_path, "cellstats", body))
     assert pointer in str(excinfo.value), why
+
+
+def test_property_written_by_the_host_is_rejected(tmp_path):
+    """An id such as ``freezing`` must not own the host's ``freezing_level_m``."""
+    body = replace(
+        writes_block("stormcells.current", "/features/*/properties/freezing_level_m"),
+        'id = "cellstats"', 'id = "freezing"')
+    with pytest.raises(ManifestError, match="EdgeWARN itself writes"):
+        parse_manifest(write_module(tmp_path, "freezing", body))
 
 
 def test_control_character_in_a_pointer_segment_is_rejected(tmp_path):

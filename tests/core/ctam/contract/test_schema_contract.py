@@ -37,6 +37,7 @@ EXPECTED_SCHEMAS = (
     "response-envelope.schema.json",
     "status-record.schema.json",
     "transaction.schema.json",
+    "ui-description.schema.json",
 )
 
 

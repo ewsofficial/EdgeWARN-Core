@@ -30,9 +30,13 @@ from typing import Any
 
 import numpy as np
 
+from EdgeWARN.ctam.sdk.grid import GRID_HEADER, GRID_MAGIC, read_grid_header
+
 from . import postprocess
 
 MAGIC = b"EWSPv2U1"
+# The same plane as a CTAM grid, served at /api/v3/modules/stormprob/grids/.
+GRID_KEY = ("stormprob", "swept-probability")
 # The current polygon and the T+0..T+15 bridge make the field cover T+0 onward.
 WINDOW_START_MINUTES = 0
 WINDOW_END_MINUTES = postprocess.SWEEP_END_MINUTES
@@ -258,6 +262,31 @@ def encode_field(patches, analysis_time: Any, *, domain: Domain | None = None) -
     return b"".join(payload)
 
 
+def as_grid(payload: bytes, *, domain: Domain | None = None) -> bytes:
+    """Re-wrap one :func:`encode_field` artifact as an ``EWGRIDv1`` grid file.
+
+    Both formats hold one gzip stream of the same row-major ``uint8`` counts, so
+    only the header changes. The grid's ``scale`` turns a member count into a
+    percentage. A zero count is a real 0 %, so no value means "no data".
+    """
+    domain = load_domain() if domain is None else domain
+    header = decode_header(payload)
+    rows, cols = header["crop_shape"]
+    # The old header stores float32 centres. Recover the exact grid index, then
+    # recompute the centre, so that the grid lines up with MRMS in float64.
+    crop_lat, crop_lon = header["crop_origin"]
+    row = round((domain.lat_max - crop_lat) / domain.resolution_deg - 0.5)
+    col = round((crop_lon - domain.lon_min) / domain.resolution_deg - 0.5)
+    first_lon = (domain.col_longitude(col) + 180.0) % 360.0 - 180.0
+    grid_header = GRID_HEADER.pack(
+        GRID_MAGIC, header["analysis_unix_ms"], 1, 0, 0, 0,
+        100.0 / header["ensemble_size"], 0.0,
+        round(domain.row_latitude(row), 9), round(first_lon, 9),
+        domain.resolution_deg, domain.resolution_deg, rows, cols)
+    read_grid_header(grid_header)
+    return grid_header + payload[HEADER_SIZE:]
+
+
 def decode_header(payload: bytes) -> dict:
     """Parse the 64-byte plain header and validate its magic."""
     if len(payload) < HEADER_SIZE:
@@ -362,6 +391,6 @@ def _analysis_milliseconds(value: Any) -> int:
 
 __all__ = [
     "MAGIC", "HEADER_SIZE", "ENSEMBLE_SIZE", "RESOLUTION_DEG", "Domain",
-    "load_domain", "cell_patch", "encode_field", "decode_header", "decode_field",
+    "GRID_KEY", "load_domain", "cell_patch", "encode_field", "as_grid", "decode_header", "decode_field",
     "read_analysis_time", "cycle_key",
 ]

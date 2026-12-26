@@ -53,6 +53,12 @@ cycle keys, the same keys as `stormcell_index.json`. The unified API serves each
 published field at `/api/v3/stormprob-fields` and
 `/api/v3/stormprob-fields/{timestamp}` (see `docs/api/unified_v3.md`).
 
+Publication also writes the same plane as a CTAM grid,
+`data/ctam/public/grids/stormprob/swept-probability/<cycle>.bin.gz`, served at
+`/api/v3/modules/stormprob/grids/swept-probability` (see
+[grids.md](../../grids.md#stormprob)). It reuses the compressed body, so only the
+header differs, and its displayed values are percentages.
+
 A lead whose 0.25 contour is empty is recorded as `no-polygon` with reason
 `empty-0.25-contour`; it keeps the centroid but has no polygon.
 Handled non-successful leads contain a machine-readable reason and geometry is

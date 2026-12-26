@@ -1,6 +1,8 @@
 import { ArtifactError } from '../repositories/artifactRepository.js';
+import { timestamp } from './validation.js';
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const GRID_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_ROUTES = 16;
 
 function validId(value) {
@@ -37,7 +39,21 @@ export function createModulesService(repository) {
     try { return validateRegistry(await repository.readJson('data', ['ctam', 'public', 'registry.json'])); }
     catch (error) { if (error.code === 'NOT_FOUND') return []; throw error; }
   }
+  // Core writes an index for every declared grid, so a missing index means that
+  // the grid is unknown. registry.json cannot say it: its keys are a closed set.
+  async function gridIndex(moduleId, gridId) {
+    if (!validId(moduleId) || typeof gridId !== 'string' || !GRID_ID.test(gridId)) throw new ArtifactError('INVALID_PATH', 'Invalid module grid');
+    const index = await repository.readJson('data', ['ctam', 'public', 'grids', moduleId, gridId, 'index.json']);
+    if (!Array.isArray(index?.timestamps) || !index.timestamps.every((value) => timestamp(value))) invalidArtifact('Malformed CTAM grid index');
+    return index.timestamps;
+  }
   return {
+    async listGridScans(moduleId, gridId) { return (await gridIndex(moduleId, gridId)).slice().sort().reverse(); },
+    async getGrid(moduleId, gridId, value) {
+      if (!timestamp(value)) throw new ArtifactError('INVALID_PATH', 'Invalid timestamp');
+      if (!(await gridIndex(moduleId, gridId)).includes(value)) throw new ArtifactError('NOT_FOUND', 'Grid scan not found');
+      return repository.open('data', ['ctam', 'public', 'grids', moduleId, gridId, `${value}.bin.gz`]);
+    },
     async listModules() { return registry(); },
     async getModule(moduleId) {
       if (!validId(moduleId)) throw new ArtifactError('INVALID_PATH', 'Invalid module ID');
@@ -55,7 +71,10 @@ export function createModulesService(repository) {
       let artifact;
       try { artifact = await repository.readJson('data', ['ctam', 'public', 'modules', module.id, `${route.id}.json`]); }
       catch (error) { if (error.code === 'NOT_FOUND') throw new ArtifactError('INVALID_ARTIFACT', 'Available module route artifact is missing', { cause: error }); throw error; }
-      if (!artifact || !hasOnlyKeys(artifact, ['schema_version', 'module_id', 'module_version', 'route_id', 'cycle_id', 'published_at', 'data']) || artifact.schema_version !== 1 || artifact.module_id !== module.id || artifact.module_version !== module.version || artifact.route_id !== route.id || typeof artifact.cycle_id !== 'string' || !artifact.cycle_id || typeof artifact.published_at !== 'string' || !Number.isFinite(Date.parse(artifact.published_at))) invalidArtifact('Malformed CTAM public route artifact');
+      // module_version may differ from the registry: Core keeps the last committed
+      // payload when a module's version changes and its next run fails. The
+      // response names the version that produced the data in meta.moduleVersion.
+      if (!artifact || !hasOnlyKeys(artifact, ['schema_version', 'module_id', 'module_version', 'route_id', 'cycle_id', 'published_at', 'data']) || artifact.schema_version !== 1 || artifact.module_id !== module.id || typeof artifact.module_version !== 'string' || !artifact.module_version || artifact.route_id !== route.id || typeof artifact.cycle_id !== 'string' || !artifact.cycle_id || typeof artifact.published_at !== 'string' || !Number.isFinite(Date.parse(artifact.published_at))) invalidArtifact('Malformed CTAM public route artifact');
       return { data: artifact.data, meta: { moduleId: artifact.module_id, moduleVersion: artifact.module_version, routeId: artifact.route_id, cycleId: artifact.cycle_id, publishedAt: artifact.published_at } };
     },
   };

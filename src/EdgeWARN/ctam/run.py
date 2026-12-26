@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -37,6 +37,7 @@ class CTAMRunResult:
     module_results: tuple[ModuleRunResult, ...]
     committed_routes: dict[str, dict[str, Any]]
     cycle_id: str | None = None
+    committed_grids: dict[str, dict[str, bytes]] = field(default_factory=dict)
 
 
 def _run_phase1_discovery_dry_run(
@@ -90,7 +91,7 @@ def _run_phase1_discovery_dry_run(
 def _run_external_modules(cells, timestamp, json_path, input_manifest, *, frozen_discovery=None):
     """Execute only already-discovered manifests; legacy built-ins stay separate."""
     if not timestamp:
-        return cells, (), (), {}
+        return cells, (), (), {}, {}
     manifests = {}
     try:
         from .runner import ExternalModuleRunner
@@ -103,10 +104,9 @@ def _run_external_modules(cells, timestamp, json_path, input_manifest, *, frozen
             if item.manifest is not None
         }
         if not manifests:
-            return cells, tuple(manifests.values()), (), {}
+            return cells, tuple(manifests.values()), (), {}, {}
         runner = ExternalModuleRunner(catalog=catalog, cells=cells, manifests=manifests)
         results = runner.run()
-        result_states = {result.module_id: result.state for result in results}
         evaluations = {
             module_id: readiness.evaluate_requirements(manifest, catalog)
             for module_id, manifest in manifests.items()
@@ -120,16 +120,16 @@ def _run_external_modules(cells, timestamp, json_path, input_manifest, *, frozen
             state=(readiness.CYCLE_STATE_FAILED if required_failed
                    else readiness.CYCLE_STATE_COMPLETED),
             started_at=datetime.now(timezone.utc), finished_at=datetime.now(timezone.utc),
-            module_states=result_states,
+            module_results=results,
         ))
         for result in results:
             _LOG.info(
                 "CTAM external module %r: %s (%.3fs)",
                 result.module_id, result.state, result.duration_seconds)
             if result.state != "completed" and manifests[result.module_id].required:
-                raise RuntimeError(
-                    f"required external CTAM module {result.module_id!r} "
-                    f"{result.state}: {result.reason}")
+                _LOG.warning(
+                    "Required external CTAM module %r %s: %s",
+                    result.module_id, result.state, result.reason)
         # Only sealed transactions have made it into the runner's working set.
         by_id = runner.transactions.cells
         return (
@@ -137,10 +137,11 @@ def _run_external_modules(cells, timestamp, json_path, input_manifest, *, frozen
             tuple(manifests.values()),
             tuple(results),
             runner.transactions.committed_routes(),
+            runner.transactions.committed_grids(),
         )
     except Exception as exc:
         _LOG.warning("CTAM external module execution failed: %s", exc)
-        return cells, tuple(manifests.values()), (), {}
+        return cells, tuple(manifests.values()), (), {}, {}
 
 
 def _select_stormprob_candidates(cells: list[dict[str, Any]], service) -> list[dict[str, Any]]:
@@ -352,12 +353,13 @@ def run_ctam_result(
 
     # Generate timestamp snapshot of active alerts if provided
     if disable_ctam_modules:
-        manifests, module_results, committed_routes = (), (), {}
+        manifests, module_results, committed_routes, committed_grids = (), (), {}, {}
     else:
-        cells, manifests, module_results, committed_routes = _run_external_modules(
-            cells, timestamp, json_path, input_manifest,
-            frozen_discovery=frozen_discovery,
-        )
+        cells, manifests, module_results, committed_routes, committed_grids = (
+            _run_external_modules(
+                cells, timestamp, json_path, input_manifest,
+                frozen_discovery=frozen_discovery,
+            ))
 
     if timestamp:
         try:
@@ -365,7 +367,8 @@ def run_ctam_result(
         except Exception as exc:
             _LOG.warning("CTAM failed to create alert snapshot for %s: %s", timestamp, exc)
 
-    return CTAMRunResult(cells, manifests, module_results, committed_routes, timestamp)
+    return CTAMRunResult(
+        cells, manifests, module_results, committed_routes, timestamp, committed_grids)
 
 
 def run_ctam(

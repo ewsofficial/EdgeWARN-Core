@@ -6,11 +6,13 @@ import { streamArtifact } from '../../streamArtifact.js';
 const listOptions = (req) => ({ cursor: typeof req.query.cursor === 'string' ? req.query.cursor : undefined, limit: req.query.limit ? Number(req.query.limit) : undefined });
 const COLLECTION_PATHS = new Set(['/cells', '/storm-snapshots', '/stormprob-fields', '/alert-snapshots', '/radar-sites', '/modules']);
 
+const GRID_COLLECTION = /^\/modules\/[^/]+\/grids\/[^/]+$/;
+
 function validateQuery(apiConfig, paths) {
   const limitPattern = new RegExp(apiConfig.query.limit_pattern);
   return (req, res, next) => {
   if (!paths.some((pattern) => pattern.test(req.path))) return next();
-  const isCollection = COLLECTION_PATHS.has(req.path);
+  const isCollection = COLLECTION_PATHS.has(req.path) || GRID_COLLECTION.test(req.path);
   const allowed = new Set(isCollection ? apiConfig.query.allowed_params : []);
   if (req.path === '/alert-snapshots' || /^\/alert-snapshots\/[^/]+$/.test(req.path) || /^\/alerts\/[^/]+$/.test(req.path)) allowed.add('source');
   for (const [key, value] of Object.entries(req.query)) {
@@ -61,6 +63,8 @@ export function createV3Router({ analysis, ancillary, modules, openApi, apiConfi
   router.get('/modules', requireService('edgewarn'), async (req, res, next) => { try { collection(req, res, await modules.listModules()); } catch (error) { next(error); } });
   router.get('/modules/:moduleId', requireService('edgewarn'), async (req, res, next) => { try { resource(req, res, await modules.getModule(req.params.moduleId)); } catch (error) { next(error); } });
   router.get('/modules/:moduleId/:routeId', requireService('edgewarn'), async (req, res, next) => { try { const result = await modules.getRoute(req.params.moduleId, req.params.routeId); res.set('Cache-Control', `public, max-age=${apiConfig.cache_control_max_age.resource}`).json(result); } catch (error) { next(error); } });
+  router.get('/modules/:moduleId/grids/:gridId', requireService('edgewarn'), async (req, res, next) => { try { collection(req, res, await modules.listGridScans(req.params.moduleId, req.params.gridId)); } catch (error) { next(error); } });
+  router.get('/modules/:moduleId/grids/:gridId/:timestamp', requireService('edgewarn'), async (req, res, next) => { try { await send(req, res, await modules.getGrid(req.params.moduleId, req.params.gridId, req.params.timestamp), 'application/octet-stream'); } catch (error) { next(error); } });
   router.get('/radar-sites', requireService('nexrad'), async (req, res, next) => { try { collection(req, res, await ancillary.listRadarSites()); } catch (error) { next(error); } });
   router.get('/radar-sites/:siteId/availability', requireService('nexrad'), async (req, res, next) => { try { resource(req, res, await ancillary.radarAvailability(req.params.siteId.toUpperCase())); } catch (error) { next(error); } });
   router.get('/radar-sites/:siteId/scans/:timestamp/elevations/:elevation/products/:productId', requireService('nexrad'), async (req, res, next) => { try { await send(req, res, await ancillary.radarField(req.params.siteId, req.params.timestamp, req.params.elevation, req.params.productId), 'application/gzip'); } catch (error) { next(error); } });

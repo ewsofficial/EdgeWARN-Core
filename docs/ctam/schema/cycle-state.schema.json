@@ -74,6 +74,7 @@
           "patch_history",
           "stage_alerts",
           "register_routes",
+          "publish_grids",
           "commit"
         ]
       }
