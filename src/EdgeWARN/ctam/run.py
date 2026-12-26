@@ -128,9 +128,9 @@ def _run_external_modules(cells, timestamp, json_path, input_manifest, *, frozen
                 "CTAM external module %r: %s (%.3fs)",
                 result.module_id, result.state, result.duration_seconds)
             if result.state != "completed" and manifests[result.module_id].required:
-                raise RuntimeError(
-                    f"required external CTAM module {result.module_id!r} "
-                    f"{result.state}: {result.reason}")
+                _LOG.warning(
+                    "Required external CTAM module %r %s: %s",
+                    result.module_id, result.state, result.reason)
         # Only sealed transactions have made it into the runner's working set.
         by_id = runner.transactions.cells
         return (

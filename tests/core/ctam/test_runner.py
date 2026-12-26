@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -8,8 +9,11 @@ from pathlib import Path
 
 import pytest
 
+import util.file as fs
+from EdgeWARN.ctam.discovery import STATE_DISCOVERED, DiscoveredModule, DiscoveryResult
 from EdgeWARN.ctam.manifest import ModuleManifest, ModuleRequirement, ModuleWrite, PublicRoute, Selector
 from EdgeWARN.ctam.readiness import CatalogFile, CTAMCycleCatalog, READY
+from EdgeWARN.ctam.run import _run_external_modules
 from EdgeWARN.ctam.runner import ExternalModuleRunner
 
 
@@ -102,3 +106,28 @@ def test_runner_drains_and_bounds_noisy_child_output(tmp_path):
     assert result.state == "failed"
     assert result.stdout.endswith("[output truncated]")
     assert len(result.stdout.encode()) <= 65_536 + len("\n[output truncated]")
+
+
+def _run_cycle(tmp_path, monkeypatch, *manifests):
+    """One production pass over external modules; returns its result and status record."""
+    monkeypatch.setattr(fs, "DATA_DIR", tmp_path / "data")
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text(json.dumps({"features": []}))
+    discovered = DiscoveryResult(tmp_path, True, tuple(
+        DiscoveredModule(item.module_id, item.directory, item, STATE_DISCOVERED, None)
+        for item in manifests))
+    result = _run_external_modules(
+        [{"id": "7"}], "20260805-120000", str(snapshot), None, frozen_discovery=discovered)
+    status = tmp_path / "data" / "ctam" / "cycles" / "20260805-120000" / "status.json"
+    return result, json.loads(status.read_text())
+
+
+def test_a_failed_required_module_does_not_discard_other_modules(tmp_path, monkeypatch):
+    good = replace(_manifest(tmp_path, "late", COMMIT, timeout=5),
+                   public_routes=(PublicRoute("summary", "Summary"),))
+    required = replace(_manifest(tmp_path, "must", "raise SystemExit(3)"), required=True)
+    (cells, _, results, routes, _), status = _run_cycle(tmp_path, monkeypatch, good, required)
+    assert [item.state for item in results] == ["completed", "failed"]
+    assert cells[0]["modules"] == {"Runnerlate": 1}
+    assert routes == {"late": {"summary": {"ok": True}}}
+    assert status["state"] == "failed"

@@ -61,7 +61,7 @@ exists to remove.
 | `version` | string | — required | Three-part `X.Y.Z` (`manifest.py:43`). |
 | `api_version` | string | — required | Digits only; must be `"1"` (`manifest.py:45`). |
 | `enabled` | bool | `true` | `false` means `skipped_disabled` at discovery. |
-| `required` | bool | `false` | `true` marks a failure in the CTAM status record; the current integration caller isolates the exception and continues publication. |
+| `required` | bool | `false` | `true` marks a failure in the CTAM status record; the output of the other modules is still published. |
 | `scope` | string | `"stormcells"` | `stormcells` or `cycle`. |
 | `entrypoint` | string array | — required | Argument vector, never a shell string. Only `{python}` is expanded. Absolute paths, shell metacharacters, and paths escaping the module directory are rejected at discovery (`manifest.py:494`). |
 | `timeout_seconds` | int | `10` | Bounded 1–30 seconds (`limits.py:46`). |

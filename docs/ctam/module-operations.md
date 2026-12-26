@@ -22,9 +22,8 @@ requirements-satisfied boolean, unmet requirement selectors, and an outcome
 such as `completed`, `skipped_missing_requirements`, `failed`, or `timed_out`.
 Discovery states such as `invalid`, `skipped_disabled`, `ready`, and `running`
 may also appear. Required failures set the status record state to failed, but
-the integration pipeline currently isolates the exception and continues
-publication. A required module skipped for unmet requirements does not count as
-a required failure.
+the output of the other modules is still published. A required module skipped
+for unmet requirements does not count as a required failure.
 
 Unsealed module changes are in memory and are lost if the service stops. The
 host recovers prepared publication journals from
