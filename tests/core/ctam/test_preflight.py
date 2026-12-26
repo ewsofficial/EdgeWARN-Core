@@ -330,6 +330,21 @@ def test_ctam_metadata_is_limited_to_declared_selectors(tmp_path):
     assert commit_error.value.code == 'requirement_unmet'
 
 
+def test_reading_a_declared_input_that_is_missing_is_not_a_violation(tmp_path):
+    manifest = ModuleManifest(
+        'hail', 'Hail', '1.0.0', '1', True, False, 'cycle', (), 10, (),
+        (ModuleRequirement(Selector('input:MRMS:MESH_00.50:current', 'input', 'mrms',
+                                    'MESH_00.50', 'current'), False, None, None),),
+        (), tmp_path, tmp_path / 'module.toml',
+    )
+    catalog = CTAMCycleCatalog('20260805-120000', '2026-08-05T12:00:00+00:00', False, 0, ())
+    service = CTAMReadService(catalog=catalog, cells=[], manifests={'hail': manifest})
+    with pytest.raises(APIError) as error:
+        service.content('hail', 'input:mrms:MESH_00.50:current')
+    assert (error.value.code, error.value.status) == ('not_found', 404)
+    assert service.contract_violations('hail') == ()
+
+
 def test_bad_cell_feature_does_not_block_good_cells(tmp_path):
     cycle = datetime(2026, 10, 2, 17, 24, tzinfo=timezone.utc)
     manifest = _stormprob_manifest(tmp_path, cycle, 41)

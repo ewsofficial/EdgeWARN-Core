@@ -67,7 +67,12 @@ class CTAMReadService:
         manifest = self._manifest(module_id)
         admitted: set[str] = set()
         for requirement in manifest.requires:
-            admitted.update(entry.file_id for entry in self.catalog.resolve(requirement.selector))
+            selector = requirement.selector
+            admitted.update(entry.file_id for entry in self.catalog.resolve(selector))
+            if selector.kind == "input":
+                # Declared, but not in the catalog when this cycle lacks it: that is
+                # a 404 for the module to handle, not undeclared access.
+                admitted.add(f"input:{selector.family}:{selector.product}:{selector.role}")
         return admitted
 
     def _require_admitted(self, module_id: str, file_id: str) -> None:
