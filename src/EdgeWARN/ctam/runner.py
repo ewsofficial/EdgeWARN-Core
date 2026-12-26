@@ -102,7 +102,6 @@ class ExternalModuleRunner:
 
     def _run_module(self, module_id: str, manifest: ModuleManifest, server) -> ModuleRunResult:
         started = time.monotonic()
-        checkpoint = self.transactions.checkpoint()
         env = {
             "PATH": inherited_process_path(),
             "CTAM_API_URL": server.url,
@@ -123,7 +122,6 @@ class ExternalModuleRunner:
                     captured_out, captured_err, "module exceeded manifest timeout")
             violations = self.service.contract_violations(module_id)
             if violations:
-                self.transactions.revoke_after_contract_violation(module_id, checkpoint)
                 return _result(
                     module_id, "failed", started, process.returncode,
                     captured_out, captured_err,
@@ -161,7 +159,12 @@ class ExternalModuleRunner:
                         reason="declared requirements are not satisfied",
                     ))
                     continue
-                results.append(self._run_module(module_id, manifest, server))
+                checkpoint = self.transactions.checkpoint()
+                result = self._run_module(module_id, manifest, server)
+                if result.state != "completed":
+                    # It may have committed before it failed, or still have a child.
+                    self.transactions.revoke_after_contract_violation(module_id, checkpoint)
+                results.append(result)
         self._warn_over_budget(results)
         return tuple(results)
 

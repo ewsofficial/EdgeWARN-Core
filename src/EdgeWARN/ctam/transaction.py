@@ -211,7 +211,7 @@ class CTAMTransactionService:
             )
 
     def revoke_after_contract_violation(self, module_id: str, checkpoint) -> None:
-        """Discard even sealed work if a module used an undeclared input."""
+        """Discard even sealed work of a module that did not complete."""
         with self._lock:
             self.cells, self.histories, self.cell_revisions, self.history_revisions = checkpoint
             tx = self._transaction(module_id)

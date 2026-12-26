@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
-from EdgeWARN.ctam.manifest import ModuleManifest, ModuleRequirement, ModuleWrite, Selector
+import pytest
+
+from EdgeWARN.ctam.manifest import ModuleManifest, ModuleRequirement, ModuleWrite, PublicRoute, Selector
 from EdgeWARN.ctam.readiness import CatalogFile, CTAMCycleCatalog, READY
 from EdgeWARN.ctam.runner import ExternalModuleRunner
 
@@ -32,6 +35,27 @@ def test_runner_isolates_noncommitting_crashing_and_timed_out_modules(tmp_path):
     results = ExternalModuleRunner(catalog=_catalog(), cells=[{"id": "7"}], manifests=manifests).run()
     assert [item.state for item in results] == ["failed", "failed", "timed_out"]
     assert results[0].reason == "module exited without committing"
+
+
+COMMIT = '''import json, os, sys, time
+from urllib.request import Request, urlopen
+def call(method, path, body):
+    urlopen(Request(os.environ["CTAM_API_URL"]+path, data=json.dumps(body).encode(), method=method,
+                    headers={"Authorization":"Bearer "+os.environ["CTAM_API_TOKEN"]}))
+call("PATCH", "/stormcells/7", {"revision":0,"operations":[{"op":"add","path":"/modules/Runnerlate","value":1}]})
+call("PUT", "/routes/summary", {"ok":True})
+call("POST", "/transaction/commit", {})
+'''
+
+
+@pytest.mark.parametrize("end, state", [("sys.exit(1)", "failed"), ("time.sleep(30)", "timed_out")])
+def test_runner_revokes_work_committed_before_a_failure(tmp_path, end, state):
+    manifest = replace(_manifest(tmp_path, "late", COMMIT + end, timeout=2),
+                       public_routes=(PublicRoute("summary", "Summary"),))
+    runner = ExternalModuleRunner(catalog=_catalog(), cells=[{"id": "7"}], manifests={"late": manifest})
+    assert runner.run()[0].state == state
+    assert runner.transactions.cells["7"] == {"id": "7"}
+    assert runner.transactions.committed_routes() == {}
 
 
 def test_runner_exposes_predecessor_working_revision_to_committing_module(tmp_path):
